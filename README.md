@@ -4,7 +4,18 @@ Local Minecraft 1.8.9 dungeon practice based on [Smalldungeons](https://github.c
 
 ## Start a server
 
-With Git, Bash and a current Rust toolchain installed, run the following from the project directory on macOS or Linux.
+### Windows 10 and 11
+
+1. Install [Git for Windows](https://gitforwindows.org/) and [Rust](https://rustup.rs/) with the default MSVC toolchain. Install the Visual Studio C++ build tools and Windows SDK when prompted.
+2. Download and extract the [project ZIP](https://github.com/thesmir/RustClear-Practice/archive/refs/heads/main.zip) into a short local path. Open the folder containing `setup.sh`, right-click inside it and choose **Open Git Bash here**.
+3. Run `bash setup.sh` once. Wait for Cargo to finish building.
+4. Double-click `RustClear.cmd` to play. For Goldor practice run `.\RustClear.cmd p3` in PowerShell from the project folder. Use `.\RustClear.cmd practice` for individual rooms.
+
+The launcher runs `server\target\release\RustClear.exe`. No WSL is required. Windows support is experimental until verified on a Windows machine.
+
+### macOS and Linux
+
+With Git, Bash and a current Rust toolchain installed, run the following from the project directory.
 
 ```sh
 bash setup.sh
@@ -12,7 +23,11 @@ cd server
 ./target/release/RustClear
 ```
 
-Connect to `localhost:4972` in Minecraft. For later sessions, repeat just the last two lines from the project directory. For Goldor practice, add `p3` to the launch command. Use `practice` for individual rooms.
+For later sessions, repeat just the last two lines from the project directory. For Goldor practice, add `p3` to the launch command. Use `practice` for individual rooms.
+
+### Connect on any platform
+
+Join `localhost:4972` in Minecraft Java Edition 1.8.9. Keep the server window open while playing. Press Ctrl+C there to stop the server.
 
 | Minecraft command | Action |
 | --- | --- |
@@ -39,6 +54,8 @@ From the project directory, use JDK 17 with the Forge 1.8.9 and LWJGL 2 jars fro
 ```sh
 bash client/build.sh /path/to/forge.jar /path/to/lwjgl.jar
 ```
+
+On Windows, run the same command in Git Bash with your actual jar paths, for example `bash client/build.sh "/c/Minecraft/forge.jar" "/c/Minecraft/lwjgl.jar"`. The script selects the Windows Java classpath separator automatically.
 
 Copy `client/RustClearCorner.jar` into your Forge instance's mods folder while the game is closed. Use Shift + [ and Shift + ] to resize the map. Compatible Odin versions can display map information underneath.
 
