@@ -34,481 +34,6 @@ index 7e415d3..a55cedd 100644
 -            };
 +            let is_cleared = room.is_cleared();
              if room.room_data.room_type != Entrance && room.room_data.room_type != Fairy && is_cleared {
-diff --git a/src/dungeon/p3/drill.rs b/src/dungeon/p3/drill.rs
-new file mode 100644
-index 0000000..ab78eda
---- /dev/null
-+++ b/src/dungeon/p3/drill.rs
-@@ -0,0 +1,469 @@
-+//! Solo drills in the captured arena. All changing blocks are per-player previews.
-+use crate::server::{player::{player::Player,terminal::{Terminal,TerminalType},container_ui::UI},server::Server,utils::dvec3::DVec3,block::{block_position::BlockPos,blocks::Blocks}};
-+use crate::net::protocol::play::clientbound::{BlockChange,PlayerAbilities};
-+use rand::seq::SliceRandom;
-+type Pos=(i32,i32,i32);
-+const STATIONS:[&[Pos];4]=[
-+ &[(111,113,73),(111,119,79),(89,112,92),(89,122,101),(94,124,113),(106,124,113)],
-+ &[(68,109,121),(59,120,122),(47,109,121),(39,108,143),(40,124,122),(27,124,127),(23,132,138)],
-+ &[(-3,109,112),(-3,119,93),(19,123,93),(-3,109,77),(14,122,55),(2,122,55)],
-+ &[(41,109,29),(44,121,29),(67,109,29),(72,115,48),(84,121,34),(86,128,46)]];
-+const START:[Pos;4]=[(100,119,72),(76,124,137),(10,119,111),(31,119,45)];
-+// Clockwise around the arena, looking through each entrance.
-+const ENTRY_YAW:[f32;4]=[0.,90.,180.,-90.];
-+fn enter(p:&mut Player,sec:usize){
-+    warp_at(p,START[sec],ENTRY_YAW[sec],8.);
-+}
-+const DEVICE:[Pos;4]=[(108,120,93),(60,132,140),(0,120,77),(63,127,36)];
-+const NAMES:[&str;4]=["Simon Says","Lamps","Row alignment","Targets"];
-+const FACING:[f32;4]=[-90.,0.,90.,0.];
-+const TOUR:[Pos;4]=[(54,225,74),(63,166,87),(100,119,72),(61,65,77)];
-+const TERMS:[TerminalType;5]=[TerminalType::Order,TerminalType::Panes,TerminalType::Rubix,TerminalType::Select,TerminalType::StartsWith];
-+fn point(b:BlockPos)->Pos{(b.x,b.y,b.z)}
-+fn vec((x,y,z):Pos)->DVec3{DVec3::new(x as f64+0.5,y as f64,z as f64+0.5)}
-+fn level(n:usize)->usize{STATIONS[n].len()-2}
-+fn mask(n:usize)->u16{(1<<(STATIONS[n].len()+1))-1}
-+fn target(i:usize)->Pos{(63+(i%3) as i32,126+2*(i/3) as i32,50)}
-+fn light(i:usize)->Pos{(111,120+(i/4) as i32,92+(i%4) as i32)}
-+fn paint(p:&mut Player,(x,y,z):Pos,state:u16){p.write_packet(&BlockChange{block_pos:BlockPos::new(x,y,z),block_state:state});}
-+fn grounded(p:&mut Player){p.write_packet(&PlayerAbilities{invulnerable:true,flying:false,allow_flying:false,creative_mode:false,fly_speed:0.0,walk_speed:0.5});}
-+fn warp(p:&mut Player,pos:Pos,yaw:f32){warp_at(p,pos,yaw,0.);}
-+fn warp_at(p:&mut Player,pos:Pos,yaw:f32,pitch:f32){
-+    let mut v=vec(pos);
-+    // Carpeted levers have a 1/16-block surface above the gold platform.
-+    if p.world_mut().get_block_at(pos.0,pos.1-1,pos.2).get_block_state_id()>>4==171 {
-+        v.y-=15./16.;
-+    }
-+    p.lava_bounce_last_tick=0;
-+    p.chest_boost_tick=0;
-+    p.pending_chunk_sync.clear();
-+    p.server_teleport(v,yaw,pitch,0);
-+    p.yaw=yaw;p.pitch=pitch;p.last_position=v;
-+    grounded(p);
-+    crate::server::server::sync_player_view(p.world_mut(),p);
-+}
-+pub fn load(s:&mut Server)->anyhow::Result<()>{
-+    let r=s.room_data_storage.values().find(|r|r.name=="Bossroom").ok_or_else(||anyhow::anyhow!("Missing bossroom export"))?;
-+    anyhow::ensure!((r.width,r.length,r.bottom)==(142,155,0)&&r.block_data.len()==142*155*255,"Unexpected bossroom dimensions");
-+    // Write directly to sections: the initial terrain is delivered as chunks, not millions of block changes.
-+    for (i,b) in r.block_data.iter().enumerate(){
-+        if *b==Blocks::Air {continue}
-+        let x=(i%142) as i32-8;let z=((i/142)%155) as i32-8;let y=(i/(142*155)) as i32;
-+        let c=s.world.chunk_grid.get_chunk_mut(x>>4,z>>4).unwrap();
-+        c.get_or_put_section((y>>4) as usize).as_mut().unwrap().set_block_at(*b,x&15,y&15,z&15);
-+    }
-+    s.world.set_spawn_point(vec(START[0]),ENTRY_YAW[0],8.);
-+    s.p3_mode=true;
-+    println!("P3 solo practice loaded. /p3 help for commands.");
-+    Ok(())
-+}
-+#[derive(Debug)]
-+pub struct Run{
-+    sec:usize, all:bool,device_only:bool, done:u16, active:Option<usize>, order:[TerminalType;5],
-+    start:Option<u32>,split:Option<u32>,finish:Option<u32>,last:Option<u32>,
-+    seq:[usize;16],round:usize,input:usize,show:Option<u32>, lamps:[u8;5],rows:[u8;5],shots:usize,
-+    repaint:bool, tour:bool
-+}
-+impl Run{
-+ pub(crate) fn refresh(&mut self){ self.repaint=true; }
-+ fn new(sec:usize,all:bool,device_only:bool)->Self{
-+    let mut rng=rand::rng();let mut order=TERMS;order.shuffle(&mut rng);
-+    let mut seq=std::array::from_fn(|i|i);seq.shuffle(&mut rng);
-+    // Keep the first nine choices a permutation of all target cells.
-+    if sec==3 {seq=std::array::from_fn(|i|i);seq[..9].shuffle(&mut rng);}
-+    Self{sec,all,device_only,done:0,active:None,order,start:None,split:None,finish:None,last:None,
-+      seq,round:0,input:0,show:None,lamps:std::array::from_fn(|_|rand::random_range(0..3)),
-+      rows:std::array::from_fn(|_|rand::random_range(1..5)),shots:0,repaint:true,tour:false}
-+ }
-+ fn clock(&mut self,t:u32){self.start.get_or_insert(t);self.split.get_or_insert(t);}
-+ fn device(&self)->usize{STATIONS[self.sec].len()}
-+ fn solved(&self)->bool{self.done&(1<<self.device())!=0}
-+ fn hint(&self)->String{
-+    if self.tour{return "/boss p1-p4 to explore  |  /p3 to start".into()}
-+    if self.finish.is_some(){return "Finished! /p3 retry or /p3".into()}
-+    if !self.device_only {
-+        for (i,&(x,y,z)) in STATIONS[self.sec].iter().enumerate(){
-+            if self.done&(1<<i)==0{return format!("{}  {} {} {}",if i<level(self.sec){"Terminal"}else{"Lever"},x,y,z)}
-+        }
-+    }
-+    match self.sec{
-+        0 if self.round>0=>format!("Simon Says  {}/5  {}",self.round,if self.show.is_some(){"Watch"}else{"Repeat"}),
-+        3=>format!("Shoot emerald  {}/9",self.shots),
-+        _=>format!("{}  /p3 device",NAMES[self.sec])
-+    }
-+ }
-+ fn draw(&self,p:&mut Player){
-+    for (i,&q) in STATIONS[self.sec].iter().enumerate(){
-+      if self.done&(1<<i)!=0 {paint(p,q,133<<4);}
-+    }
-+    if self.solved(){return}
-+    match self.sec{
-+        0=>for i in 0..16 {paint(p,light(i),49<<4);},
-+        1=>for x in 0..5 {for y in 0..3 {
-+            paint(p,(58+x,133+y,143),if self.lamps[x as usize]==y as u8{124<<4}else{123<<4});
-+        }},
-+        2=>for y in 0..5 {for x in 0..5 {
-+            paint(p,(-3,120+y,75+x),if x==self.rows[y as usize] as i32 {if x==0{133<<4}else{169<<4}}else if x==0{35<<4|5}else{35<<4|15});
-+        }},
-+        _=>for i in 0..9{paint(p,target(i),if self.seq.get(self.shots)==Some(&i){133<<4}else{159<<4|14});}
-+    }
-+ }
-+ fn mark(&mut self,p:&mut Player,i:usize){
-+    if self.done&(1<<i)!=0{return}
-+    let t=p.ticks_existed;self.clock(t);self.done|=1<<i;
-+    if i<self.device(){paint(p,STATIONS[self.sec][i],133<<4);}
-+    p.send_message(&format!("§a{} complete! §7({}/{})",if i==self.device(){NAMES[self.sec]}else if i<level(self.sec){"Terminal"}else{"Lever"},self.done.count_ones(),if self.device_only{1}else{self.device()+1}));
-+    if self.device_only||self.done==mask(self.sec){
-+       p.send_message(&format!("§bS{} split §f{:.2}s",self.sec+1,(t-self.split.unwrap()) as f32/20.));
-+       if self.all&&self.sec<3 {
-+          let started=self.start;*self=Self::new(self.sec+1,true,false);self.start=started;self.split=Some(t);
-+          p.send_message(&format!("§aSection {} ready. §7Continue {}.",self.sec+1,["south","west","north","east"][self.sec]));
-+       }else{
-+          self.finish=Some(t);
-+          p.send_message(&format!("§6P3 practice complete! §f{:.2}s §7• /p3 retry",(t-self.start.unwrap()) as f32/20.));
-+       }
-+    }
-+ }
-+ fn begin_device(&mut self,p:&mut Player){
-+    warp(p,DEVICE[self.sec],FACING[self.sec]);self.repaint=true;
-+    p.send_message(match self.sec{
-+       0=>"§ePress the stone button. Repeat the flashing pattern for five rounds.",
-+       1=>"§eFlip the lever corresponding to the lit lamp in each column.",
-+       2=>"§eClick each row to cycle its light toward the green edge at Z 75.",
-+       _=>"§eUse the Terminator in slot 7 to shoot each emerald target."
-+    });
-+ }
-+ fn press(&mut self,p:&mut Player,q:Pos)->bool{
-+    if self.tour||self.finish.is_some(){return false}
-+    let t=p.ticks_existed;
-+    if self.last==Some(t){return true}
-+    let idx=STATIONS[self.sec].iter().position(|&s|s==q);
-+    if let Some(i)=idx{
-+        if self.device_only||self.done&(1<<i)!=0{return true}
-+        self.last=Some(t);self.clock(t);
-+        if i<level(self.sec){
-+            self.active=Some(i);
-+            let typ=self.order[i];let rand=rand::random_range(if typ==TerminalType::Select{0..16}else{0..10});
-+            let mut board=Terminal::new(typ,rand);
-+            // Reject a randomly generated board with no moves left.
-+            for _ in 0..10 {
-+                if board.solution.values().any(|&v|v==0) || matches!(typ,TerminalType::Order|TerminalType::Rubix){break;}
-+                board=Terminal::new(typ,rand);
-+            }
-+            p.current_terminal=Some(board);
-+            p.open_ui(UI::TerminalUI{typ,rand});
-+        }else{self.mark(p,i)}
-+        return true
-+    }
-+    if self.solved(){return false}
-+    let (x,y,z)=q;
-+    match self.sec{
-+      0 if q==(110,121,91)=>{self.clock(t);self.round=1;self.input=0;self.show=Some(t+6);self.draw(p);}
-+      0 if x==111&&(120..124).contains(&y)&&(92..96).contains(&z)=>{
-+         if self.show.is_some()||self.round==0{return true}
-+         if q!=light(self.seq[self.input]){p.send_message("§cWrong tile. Replay the round.");self.input=0;self.show=Some(t+8);}
-+         else{self.input+=1;if self.input==self.round{
-+            if self.round==5{self.mark(p,self.device());}
-+            else{self.round+=1;self.input=0;self.show=Some(t+6);}
-+         }}
-+      }
-+      1 if (58..63).contains(&x)&&(133..136).contains(&y)&&z==142=>{
-+         self.clock(t);
-+         let lamp=&mut self.lamps[(x-58) as usize];
-+         if *lamp==(y-133) as u8{*lamp=3;self.draw(p);}
-+         if self.lamps==[3;5]{self.mark(p,self.device());}
-+      }
-+      2 if x== -3&&(120..125).contains(&y)&&(75..80).contains(&z)=>{
-+         self.clock(t);let v=&mut self.rows[(y-120) as usize];*v=(*v+1)%5;self.draw(p);
-+         if self.rows==[0;5]{self.mark(p,self.device());}
-+      }
-+      _=>return false
-+    }
-+    self.last=Some(t);true
-+ }
-+}
-+pub fn join(p:&mut Player){
-+    p.p3=Some(Run::new(0,true,false));grounded(p);
-+    p.send_message("§6P3 practice §7• Follow the coordinates or /p3 next. Timer starts on first interaction. /p3 help");
-+}
-+pub fn command(p:&mut Player,cmd:&str,arg:&str){
-+    if !p.server_mut().p3_mode {p.send_message("§eLaunch with rustclear p3 in Terminal to practice.");return}
-+    let mut r=Run::new(0,true,false);
-+    if cmd=="boss" {
-+        let i=match arg{""|"p1"=>0,"p2"=>1,"p3"=>2,"p4"=>3,_=>{p.send_message("§e/boss p1, p2, p3 or p4");return}};
-+        r.tour=true;
-+        // P3 uses its actual entry. Other floors face inward from a central ledge.
-+        if i==2 {enter(p,0)} else {
-+            let (x,_,z)=TOUR[i];
-+            warp_at(p,TOUR[i],((x-63) as f32).atan2((76-z) as f32).to_degrees(),5.);
-+        }p.send_message("§bArena tour only. Flight off. /p3 to return.");
-+    } else{
-+        match arg{
-+         ""|"start"=>(),
-+         "s1"|"s2"|"s3"|"s4"=>r=Run::new((arg.as_bytes()[1]-b'1') as usize,false,false),
-+         "simon"|"lamps"|"align"|"targets"=>{
-+            let i=["simon","lamps","align","targets"].iter().position(|&a|a==arg).unwrap();
-+            r=Run::new(i,false,true);
-+         }
-+         "retry"=>if let Some(old)=&p.p3{r=Run::new(if old.all{0}else{old.sec},old.all,old.device_only)},
-+         "next"|"device"=>{
-+            if let Some(mut old)=p.p3.take(){
-+                if old.tour||old.finish.is_some(){p.send_message("§eUse /p3 to begin.");}
-+                else if arg=="device"||old.device_only||old.done&((1<<old.device())-1)==(1<<old.device())-1{
-+                    if !old.solved(){old.begin_device(p);}
-+                }else{
-+                    let i=old.done.trailing_ones() as usize;
-+                    let q=STATIONS[old.sec][i];
-+                    let (at,yaw,pitch)=approach(q,old.sec,i);
-+                    warp_at(p,at,yaw,pitch);old.repaint=true;
-+                }
-+                p.p3=Some(old);
-+            }
-+            return
-+         }
-+         _=>{p.send_message("§b/p3 §7full route • /p3 s1–s4 • /p3 next • /p3 retry");
-+             p.send_message("§b/p3 §7simon, lamps, align, targets • /p3 device • /boss p1–p4");return}
-+        }
-+        if r.device_only{r.begin_device(p)}else{enter(p,r.sec);p.send_message("§eClick the command blocks and levers, then finish the device. /p3 next to warp.");}
-+    }
-+    p.p3=Some(r)
-+}
-+// Stand on the existing ledges, stairs and carpeted lever platforms.
-+const LEDGES:[&[Pos];4]=[
-+ &[(110,113,73),(110,119,79),(90,112,92),(90,122,101),(93,124,113),(105,124,113)],
-+ &[(68,109,122),(59,120,124),(47,109,122),(39,109,140),(40,124,125),(26,124,127),(22,132,138)],
-+ &[(-1,109,112),(0,119,93),(16,123,93),(0,109,77),(13,122,55),(1,122,55)],
-+ &[(41,109,32),(44,121,30),(67,109,32),(72,115,47),(83,121,34),(85,128,46)]];
-+fn approach((x,y,z):Pos,sec:usize,i:usize)->(Pos,f32,f32){
-+    let at=LEDGES[sec][i];
-+    let (dx,dz)=((x-at.0) as f32,(z-at.2) as f32);
-+    let eye=if i>=level(sec){1.62-0.9375}else{1.62};
-+    (at,(-dx).atan2(dz).to_degrees(),(at.1 as f32+eye-y as f32-0.5).atan2(dx.hypot(dz)).to_degrees())
-+}
-+
-+fn launch_speed(timed:bool)->f64{
-+    if timed {3.15} else {2.05}
-+}
-+
-+// Keep delayed item recoil from replacing a fresh lava launch.
-+pub fn launching(p:&Player)->bool{
-+    p.p3.is_some() && p.lava_bounce_last_tick!=0 &&
-+        p.world_mut().tick_count.saturating_sub(p.lava_bounce_last_tick)<5
-+}
-+
-+fn bounce(p:&mut Player)->Option<f64>{
-+    let t=p.world_mut().tick_count;
-+    let a=p.position;
-+    let b=p.last_position;
-+    if !p.lava_bounce_enabled || a.y>b.y+0.01 ||
-+       (p.lava_bounce_last_tick!=0 && t.saturating_sub(p.lava_bounce_last_tick)<8){return None}
-+    // Trace falling feet across one-block-deep pools, including fast falls.
-+    let drop=(b.y-a.y).clamp(0.,6.);
-+    let steps=(drop*4.).ceil() as i32;
-+    let mut surface=None;
-+    for n in 0..=steps {
-+        let f=n as f64/steps.max(1) as f64;
-+        let y=(a.y+drop*(1.-f)-0.06).floor() as i32;
-+        let x=(a.x+(b.x-a.x).clamp(-1.,1.)*(1.-f)).floor() as i32;
-+        let z=(a.z+(b.z-a.z).clamp(-1.,1.)*(1.-f)).floor() as i32;
-+        if matches!(p.world_mut().get_block_at(x,y,z),Blocks::Lava{..}|Blocks::FlowingLava{..}){
-+            surface=Some((y+1) as f64);
-+            break
-+        }
-+    }
-+    let top=surface?;
-+    let (dx,dz)=(a.x-b.x,a.z-b.z);
-+    let speed=dx.hypot(dz);
-+    let timed=[p.chest_boost_tick,p.bonzo_last_shot_tick,p.jerry_last_shot_tick]
-+        .into_iter().any(|shot|shot!=0 && t.saturating_sub(shot)<=6);
-+    let vy=launch_speed(timed);
-+    let scale=if speed>1.6 {0.}else{0.95};
-+    // Lift submerged feet out of liquid drag before sending the impulse.
-+    if a.y<top && (top as i32..=top as i32+1).all(|y|
-+        p.world_mut().get_block_at(a.x.floor() as i32,y,a.z.floor() as i32)==Blocks::Air){
-+        p.server_teleport(DVec3::new(a.x,top,a.z),p.yaw,p.pitch,0);
-+    }
-+    p.write_packet(&crate::net::protocol::play::clientbound::EntityVelocity{
-+        entity_id:p.entity_id,velocity_x:dx*scale,velocity_y:vy,velocity_z:dz*scale
-+    });
-+    p.lava_bounce_last_tick=t;
-+    p.chest_boost_tick=0;
-+    Some(vy)
-+}
-+// Device previews may cover ordinary blocks. Protect both the face and its backing.
-+pub(crate) fn essential(b:BlockPos)->bool {
-+    let q @ (x,y,z)=point(b);
-+    STATIONS.iter().any(|row|row.contains(&q)) ||
-+    START.iter().chain(TOUR.iter()).chain(DEVICE.iter()).chain(LEDGES.iter().copied().flatten())
-+        .any(|&(a,h,c)| x==a && z==c && (y==h-1 || y==h-2)) ||
-+    matches!((x,y,z),
-+        (110..=111,120..=123,91..=95) | (58..=62,133..=135,142..=143) |
-+        (-3,120..=124,75..=79) | (63..=65,126..=130,50))
-+}
-+
-+pub fn click(p:&mut Player,b:BlockPos)->bool{
-+    let Some(mut r)=p.p3.take() else{return false};
-+    let used=r.press(p,point(b));p.p3=Some(r);used
-+}
-+pub fn shot(p:&mut Player,b:BlockPos){
-+    let Some(mut r)=p.p3.take() else{return};
-+    if !r.tour && r.sec==3 && !r.solved() && r.shots<9 && target(r.seq[r.shots])==point(b) && r.last!=Some(p.ticks_existed){
-+        r.clock(p.ticks_existed);r.last=Some(p.ticks_existed);r.shots+=1;r.draw(p);
-+        if r.shots==9 {r.mark(p,r.device());}
-+    }
-+    p.p3=Some(r);
-+}
-+pub fn complete(p:&mut Player){
-+    if let Some(mut r)=p.p3.take(){if let Some(i)=r.active.take(){r.mark(p,i)}p.p3=Some(r)}
-+}
-+pub fn tick(p:&mut Player){
-+    if p.p3.is_some(){bounce(p);}
-+    let Some(mut r)=p.p3.take() else{return};
-+    let t=p.ticks_existed;
-+    if !r.tour {
-+        if !p.pending_chunk_sync.is_empty(){r.repaint=true;}
-+        else if r.repaint{r.draw(p);r.repaint=false;}
-+        if let Some(start)=r.show{
-+            if t>=start{
-+                let dt=(t-start) as usize;
-+                if dt>=8*r.round {r.show=None;}
-+                else if dt%8==0 || dt%8==5 {paint(p,light(r.seq[dt/8]),if dt%8==0{169<<4}else{49<<4});}
-+            }
-+        }
-+        if p.position.y<100.0 && r.finish.is_none(){
-+            if r.device_only{r.begin_device(p)}else{enter(p,r.sec);}
-+        }
-+    }
-+    if t%5==0{
-+        let elapsed=r.start.map_or(0,|s|r.finish.unwrap_or(t)-s);
-+        p.send_action_bar(&format!("§6P3 §fS{} §a{}/{}  §b{:.2}s  §e{}",r.sec+1,r.done.count_ones(),if r.device_only{1}else{r.device()+1},elapsed as f32/20.,r.hint()));
-+    }
-+    p.p3=Some(r);
-+}
-+
-+#[cfg(test)]
-+mod tests{
-+ use super::*;
-+ use crate::{dungeon::{dungeon::Dungeon,room::room_data::RoomData},server::player::player::GameProfile,net::internal_packets::MainThreadMessage};
-+ fn tap(p:&mut Player,q:Pos){p.ticks_existed+=2;assert!(click(p,BlockPos::new(q.0,q.1,q.2)));}
-+ #[test]
-+ fn arena_route_and_devices(){
-+   let (tx,_rx)=tokio::sync::mpsc::unbounded_channel();
-+   let room=RoomData::from_raw_json(include_str!("../../room_data/rooms/146,bossroom,-8,-8.json"));
-+   let mut s=Server::initialize_with_dungeon(tx,Dungeon::from_layout(vec![],vec![]).unwrap(),Default::default(),Default::default());
-+   s.room_data_storage.insert(0,room);s.world.server=&mut s;s.dungeon.server=&mut s;
-+   load(&mut s).unwrap();
-+   for q in START.into_iter().chain(DEVICE).chain(TOUR).chain(LEDGES.into_iter().flatten().copied()){
-+     assert!(matches!(s.world.get_block_at(q.0,q.1-1,q.2).get_block_state_id()>>4,1|5|35|98|109|155|156|159|171),"unsupported {:?}",q);
-+     for y in q.1..=q.1+1 {assert_eq!(s.world.get_block_at(q.0,y,q.2),Blocks::Air,"{:?}",q);}
-+   }
-+   for (k,arr) in STATIONS.iter().enumerate(){
-+    for (i,&(x,y,z)) in arr.iter().enumerate(){
-+     assert_eq!(s.world.get_block_at(x,y,z).get_block_state_id()>>4,if i<level(k){137}else{69});
-+    }
-+   }
-+   for i in 0..9{
-+     let (x,y,z)=target(i);
-+     assert!(!crate::server::block::block_collision::is_block_passable(s.world.get_block_at(x,y,z)),"no target {i}");
-+   }
-+   s.process_event(MainThreadMessage::NewPlayer{client_id:1,profile:GameProfile{uuid:uuid::Uuid::nil(),username:"Tester".into(),properties:Default::default()}}).unwrap();
-+   s.dungeon.tick().unwrap();s.world.tick().unwrap();
-+   let mut p=s.world.players.remove(&1).unwrap();
-+   assert!(essential(BlockPos::new(63,126,50)));
-+   assert!(essential(BlockPos::new(111,120,92)));
-+   assert!(essential(BlockPos::new(60,134,143)));
-+   assert!(essential(BlockPos::new(-3,124,79)));
-+   {
-+      use crate::net::{packets::packet::ProcessPacket,protocol::play::serverbound::{PlayerDigging,PlayerDiggingAction}};
-+      p.held_slot=2;
-+      let mut dig=|pos:BlockPos| {
-+          PlayerDigging{action:PlayerDiggingAction::StartDestroyBlock,position:pos,direction:1}.process_with_player(&mut p);
-+      };
-+
-+      let floor=BlockPos::new(100,118,72);
-+      dig(floor);
-+      assert_ne!(s.world.get_block_at(100,118,72),Blocks::Air);
-+      dig(BlockPos::new(99,118,72));
-+      assert_eq!(s.world.get_block_at(99,118,72),Blocks::Air);
-+      s.world.tick_count+=199;
-+      s.world.tick().unwrap();
-+      assert_eq!(s.world.get_block_at(99,118,72).get_block_state_id()>>4,155);
-+   }
-+   assert!(p.p3.is_some());
-+   for (i,want) in [2.05,2.05,3.15,3.15,3.15].into_iter().enumerate(){
-+      s.world.tick_count+=12;
-+      p.last_position=DVec3::new(95.5,109.,70.5);
-+      p.position=DVec3::new(if i==1{95.8}else{95.5},105.9,70.5);
-+      match i {
-+         2=>p.chest_boost_tick=s.world.tick_count-6,
-+         3=>p.bonzo_last_shot_tick=s.world.tick_count-1,
-+         4=>p.jerry_last_shot_tick=s.world.tick_count,
-+         _=>()
-+      }
-+      assert_eq!(bounce(&mut p),Some(want));
-+      assert_eq!(p.position.y,107.);
-+      assert!(launching(&p));
-+      assert_eq!(bounce(&mut p),None);
-+   }
-+   s.world.tick_count+=12;
-+   p.position=vec(START[0]);p.last_position=p.position;
-+   assert_eq!(bounce(&mut p),None);
-+   for sec in 0..4 {
-+     assert_eq!(p.p3.as_ref().unwrap().sec,sec);
-+     for (i,&q) in STATIONS[sec].iter().enumerate(){
-+       p.packet_buffer=crate::net::packets::packet_buffer::PacketBuffer::new();
-+       command(&mut p,"p3","next");
-+       assert!(p.position.distance_to(&vec(q))<4.5,"unreachable {:?}",q);
-+       tap(&mut p,q);
-+       if i<level(sec){
-+         use crate::net::protocol::play::serverbound::{ClickMode,ClickWindow};
-+         for _ in 0..60{
-+           let Some(term)=p.current_terminal.as_ref() else { break; };
-+           let slot=match term.typ {
-+             TerminalType::Order=>term.solution[&0],
-+             TerminalType::Rubix=>*term.solution.iter().find(|(_,v)|**v!=0).unwrap().0,
-+             _=>*term.solution.iter().find(|(_,v)|**v==0).unwrap().0,
-+           };
-+           let packet=ClickWindow{slot_id:slot as i16,window_id:p.window_id,used_button:0,action_number:1,mode:ClickMode::NormalClick,clicked_item:None};
-+           p.current_ui.clone().handle_click_window(&packet,&mut p);
-+         }
-+         assert!(p.current_terminal.is_none());
-+         assert_ne!(p.p3.as_ref().unwrap().done&(1<<i),0);
-+       }
-+     }
-+     command(&mut p,"p3","device");
-+     crate::server::server::flush_all_pending_chunk_sync(&mut p);
-+     tick(&mut p);
-+     let before=p.position;
-+     match sec{
-+       0=>{
-+         tap(&mut p,(110,121,91));
-+         let seq=p.p3.as_ref().unwrap().seq;
-+         for round in 1..=5{
-+           for _ in 0..(8*round+7){p.ticks_existed+=1;tick(&mut p);}
-+           for &i in &seq[..round]{tap(&mut p,light(i));}
-+         }
-+       }
-+       1=>for (i,v) in p.p3.as_ref().unwrap().lamps.into_iter().enumerate(){tap(&mut p,(58+i as i32,133+v as i32,142));},
-+       2=>for (i,v) in p.p3.as_ref().unwrap().rows.into_iter().enumerate(){for _ in v..5{tap(&mut p,(-3,120+i as i32,76));}},
-+       _=>for &i in &p.p3.as_ref().unwrap().seq.clone()[..9]{
-+          let (x,y,z)=target(i);p.ticks_existed+=5;shot(&mut p,BlockPos::new(x,y,z));
-+       }
-+     }
-+     assert_eq!(p.position,before,"unexpected automatic warp after S{}",sec+1);
-+   }
-+   assert!(p.p3.as_ref().unwrap().finish.is_some());
-+   command(&mut p,"p3","retry");assert_eq!(p.p3.as_ref().unwrap().sec,0);
-+   command(&mut p,"boss","p4");assert!(p.p3.as_ref().unwrap().tour);
-+   for i in 0..4 {
-+      command(&mut p,"p3",&format!("s{}",i+1));
-+      assert_eq!(p.position,vec(START[i]));
-+      assert_eq!(p.yaw,ENTRY_YAW[i]);
-+      let (x,y,z)=START[i];
-+      for d in 1..=6{
-+         let (dx,dz)=[(0,1),(-1,0),(0,-1),(1,0)][i];
-+         assert_eq!(s.world.get_block_at(x+d*dx,y+1,z+d*dz),Blocks::Air);
-+      }
-+   }
-+ }
-+}
 diff --git a/src/dungeon/p3/mod.rs b/src/dungeon/p3/mod.rs
 index 907cc61..38014df 100644
 --- a/src/dungeon/p3/mod.rs
@@ -516,14 +41,6 @@ index 907cc61..38014df 100644
 @@ -3 +3,2 @@ pub mod terminal;
  pub mod p3_manager;
 +pub mod drill;
-diff --git a/src/dungeon/practice.rs b/src/dungeon/practice.rs
-index 7d010af..7604df4 100644
---- a/src/dungeon/practice.rs
-+++ b/src/dungeon/practice.rs
-@@ -255,2 +255,3 @@ fn apply_practice_dungeon(server: &mut Server, mut new_dungeon: Dungeon) -> anyh
-     server.tasks.clear();
-+    server.world.mined_blocks.clear();
- 
 diff --git a/src/dungeon/room/blaze.rs b/src/dungeon/room/blaze.rs
 index 6993ac5..e0a6ffa 100644
 --- a/src/dungeon/room/blaze.rs
@@ -959,99 +476,6 @@ index ceecb32..0000000
 -//         Vec::new() // No arguments needed
 -//     }
 -// }
-diff --git a/src/server/dungeon_switch.rs b/src/server/dungeon_switch.rs
-index d5a57b1..a71c00a 100644
---- a/src/server/dungeon_switch.rs
-+++ b/src/server/dungeon_switch.rs
-@@ -17,3 +17,3 @@ use crate::dungeon::dungeon::{Dungeon, DUNGEON_ORIGIN};
- use crate::net::packets::packet_buffer::PacketBuffer;
--use crate::net::protocol::play::clientbound::{CloseWindow, DestroyEntites, Maps, PlayerListItem, Teams};
-+use crate::net::protocol::play::clientbound::{CloseWindow, DestroyEntites, Maps, PlayerListItem};
- use crate::net::var_int::VarInt;
-@@ -25,3 +25,2 @@ use crate::server::player::dungeon_stats::DungeonPlayerStats;
- use crate::server::player::player::{GameProfile, Player};
--use crate::server::player::scoreboard::REMOVE_TEAM;
- use crate::server::redstone::RedstoneSystem;
-@@ -29,3 +28,2 @@ use crate::server::server::Server;
- use crate::server::utils::player_list::player_profile::{GameType, PlayerData};
--use crate::server::utils::sized_string::SizedString;
- use crate::server::world::{write_entity_spawn, World};
-@@ -35,12 +33,3 @@ use std::collections::HashMap;
- 
--/// Removes the client's tab-list entry and hidden-nameplate ("npc_hide") team for the
--/// *previous* Mort before the new one spawns.
--///
--/// Mort reuses the exact same UUID and team name in every dungeon (`crate::MORT_UUID_STR`,
--/// `"npc_hide"` in `populate_dungeon_world`), since he's meant to look like the same NPC each
--/// time. Without this cleanup, a client that already has tab-list/team state for that UUID/name
--/// from the dungeon we just left sees a duplicate `ADD_PLAYER`/`CREATE_TEAM` for state it
--/// already has when the new Mort spawns - which is exactly the kind of malformed sequence that
--/// can corrupt a client's packet handling for the rest of that burst (chunk data, other entity
--/// spawns included), not just Mort himself.
-+/// Only the tab entry is dungeon-specific. Keep the connection-wide hidden team.
- fn remove_stale_mort_client_state(player: &mut Player) {
-@@ -62,13 +51,3 @@ fn remove_stale_mort_client_state(player: &mut Player) {
-     });
--    player.write_packet(&Teams {
--        name: SizedString::truncated("npc_hide"),
--        display_name: SizedString::truncated(""),
--        prefix: SizedString::truncated(""),
--        suffix: SizedString::truncated(""),
--        name_tag_visibility: SizedString::truncated("never"),
--        color: 0,
--        players: vec![],
--        action: REMOVE_TEAM,
--        friendly_flags: 0,
--    });
-+
- }
-@@ -97,2 +76,20 @@ pub(crate) fn full_dungeon_chunk_bounds() -> (i32, i32, i32, i32) {
- 
-+// A full terrain replacement can leave old skull tile entities rendering in air.
-+// Explicitly remove the old blocks before the replacement chunk and its secrets arrive.
-+fn old_skulls(chunk: &Chunk, cx: i32, cz: i32) -> Vec<crate::server::block::block_position::BlockPos> {
-+    use crate::server::block::block_position::BlockPos;
-+    let mut positions = Vec::new();
-+    for (sy, section) in chunk.chunk_sections.iter().enumerate() {
-+        let Some(section) = section else { continue };
-+        for (i, state) in section.data.iter().enumerate() {
-+            if state >> 4 == 144 {
-+                let i = i as i32;
-+                positions.push(BlockPos::new(cx * 16 + (i & 15),
-+                    sy as i32 * 16 + (i >> 8), cz * 16 + ((i >> 4) & 15)));
-+            }
-+        }
-+    }
-+    positions
-+}
-+
- /// Wipes every chunk in the given (inclusive) chunk range back to a truly empty chunk - not a
-@@ -104,2 +101,9 @@ pub(crate) fn wipe_chunk_range(world: &mut World, min_x: i32, max_x: i32, min_z:
-             if let Some(chunk) = world.chunk_grid.get_chunk_mut(chunk_x, chunk_z) {
-+                for block_pos in old_skulls(chunk, chunk_x, chunk_z) {
-+                    for player in world.players.values_mut() {
-+                        player.write_packet(&crate::net::protocol::play::clientbound::BlockChange {
-+                            block_pos, block_state: 0,
-+                        });
-+                    }
-+                }
-                 *chunk = Chunk::new();
-@@ -175,2 +179,3 @@ pub fn switch_dungeon(server: &mut Server) -> anyhow::Result<()> {
-     server.tasks.clear();
-+    server.world.mined_blocks.clear();
- 
-@@ -295 +300,11 @@ pub fn switch_dungeon(server: &mut Server) -> anyhow::Result<()> {
- }
-+
-+#[test]
-+fn old_skulls_use_exact_world_coordinates() {
-+    use crate::server::block::{blocks::Blocks, block_position::BlockPos};
-+    let mut chunk = Chunk::new();
-+    let section = chunk.get_or_put_section(4).as_mut().unwrap();
-+    section.set_block_at(Blocks::from((144u16 << 4) | 1), 3, 5, 14);
-+    section.set_block_at(Blocks::from(54u16 << 4), 2, 5, 14);
-+    assert_eq!(old_skulls(&chunk, -4, -7), vec![BlockPos::new(-61, 69, -98)]);
-+}
 diff --git a/src/server/entity/armor_stand.rs b/src/server/entity/armor_stand.rs
 index 56e4530..1b4827d 100644
 --- a/src/server/entity/armor_stand.rs
@@ -1998,142 +1422,6 @@ index d2745e5..5df5dd9 100644
 +    });
 +    world.tactical_insertions = pending;
  }
-diff --git a/src/server/world.rs b/src/server/world.rs
-index 1f490c1..cf6d909 100644
---- a/src/server/world.rs
-+++ b/src/server/world.rs
-@@ -18,6 +18,2 @@ use crate::server::utils::player_list::PlayerList;
- use crate::server::redstone::RedstoneSystem;
--use crate::server::block::metadata::BlockMetadata;
--// use crate::dungeon::p3::simon_says::SimonSays;
--// use crate::dungeon::p3::terminal::TerminalManager;
--// use crate::dungeon::p3::p3_manager::P3Manager;
- use std::collections::HashMap;
-@@ -26,2 +22,3 @@ use uuid::Uuid;
- 
-+mod mining;
- pub mod tactical_insertion;
-@@ -145,2 +142,3 @@ pub struct World {
- 
-+    pub(crate) terminator_hits: Vec<EntityId>,
-     pub entities_for_removal: Vec<EntityId>,
-@@ -156,5 +154,2 @@ pub struct World {
- 
--    // pub commands: Vec<Command>
--    
--    // pub player_info: PlayerList,
-     pub spawn_point: DVec3,
-@@ -168,2 +163,3 @@ pub struct World {
-     pub tick_count: u64,
-+    pub(crate) mined_blocks: Vec<mining::Opening>,
-     
-@@ -174,11 +170,2 @@ pub struct World {
-     pub redstone_system: RedstoneSystem,
--    
--    // P3 Simon Says puzzle
--    // pub simon_says: SimonSays,
--    
--    // P3 Terminal system
--    // pub terminal_manager: TerminalManager,
--    
--    // P3 Manager
--    // pub p3_manager: P3Manager,
- }
-@@ -210,2 +197,3 @@ impl World {
-             entity_king_midas_hits: HashMap::new(),
-+            terminator_hits: Vec::new(),
-             entities_for_removal: Vec::new(),
-@@ -221,6 +209,7 @@ impl World {
-             tick_count: 0,
-+            mined_blocks: Vec::new(),
-             redstone_system: RedstoneSystem::new(),
--            // simon_says: SimonSays::new(),
--            // terminal_manager: TerminalManager::new(),
--            // p3_manager: P3Manager::new(),
-+
-+
-+
-             
-@@ -344,2 +333,3 @@ impl World {
-         self.tick_count = self.tick_count.wrapping_add(1);
-+        self.restore_mined_blocks();
-         
-@@ -396,2 +386,12 @@ impl World {
- 
-+        for id in take(&mut self.terminator_hits) {
-+            use crate::server::entity::dungeon_mobs::ai::combat;
-+            if self.entities_for_removal.contains(&id) || !self.entity_mob_ai.contains_key(&id) {
-+                continue;
-+            }
-+            if !combat::apply_king_midas_weapon_hit(self, id) {
-+                combat::kill_mob(self, id);
-+            }
-+        }
-+
-         // Migrate any entity that moved to a different chunk this tick (e.g. a dungeon mob
-@@ -413,4 +413,3 @@ impl World {
- 
--                // Process scheduled tactical insertions
--        tactical_insertion::process(self)?;
-+        tactical_insertion::process(self);
-         
-@@ -438,44 +437,2 @@ impl World {
-         
--        // Process Simon Says puzzle timing system
--        // self.simon_says.tick(self.tick_count);
--        
--        // Process Simon Says world tick actions
--        // let actions_to_process = self.simon_says.get_pending_actions(self.tick_count);
--        
--        // for action in actions_to_process {
--        //     match action {
--        //         crate::dungeon::p3::simon_says::SolutionAction::RemoveButtons => {
--        //             let button_positions = self.simon_says.get_button_positions();
--        //             for pos in button_positions {
--        //                 self.set_block_at(crate::server::block::blocks::Blocks::Air, pos.x, pos.y, pos.z);
--        //             }
--        //         }
--        //         crate::dungeon::p3::simon_says::SolutionAction::ShowSeaLantern(pos) => {
--        //             self.set_block_at(crate::server::block::blocks::Blocks::SeaLantern, pos.x, pos.y, pos.z);
--        //         }
--        //         crate::dungeon::p3::simon_says::SolutionAction::HideSeaLantern(pos) => {
--        //             self.set_block_at(crate::server::block::blocks::Blocks::Obsidian, pos.x, pos.y, pos.z);
--        //         }
--        //         crate::dungeon::p3::simon_says::SolutionAction::ReplaceButtons => {
--        //             let button_positions = self.simon_says.get_button_positions();
--        //             for pos in button_positions {
--        //                 self.set_block_at(
--        //                     crate::server::block::blocks::Blocks::StoneButton { 
--        //                         direction: crate::server::block::block_parameter::ButtonDirection::from_meta(2), 
--        //                         powered: false 
--        //                     }, 
--        //                     pos.x, pos.y, pos.z
--        //                 );
--        //             }
--        //         }
--        //         crate::dungeon::p3::simon_says::SolutionAction::StartPuzzle => {
--        //             self.simon_says.showing_solution = false;
--        //         }
--        //     }
--        // }
--        
--        // Process redstone system updates
--        // We'll handle redstone updates in the lever interaction instead
--        
--        
-         Ok(())
-@@ -484,2 +441,6 @@ impl World {
-     pub fn set_block_at(&mut self, block: Blocks, x: i32, y: i32, z: i32) {
-+        // Permanent dungeon updates (including clearing to air) supersede old timers.
-+        if !self.mined_blocks.is_empty() {
-+            self.mined_blocks.retain(|opening| opening.pos != BlockPos::new(x, y, z));
-+        }
-         self.chunk_grid.set_block_at(block, x, y, z);
-@@ -687,2 +648,2 @@ pub fn iterate_blocks<F>(
-     }
--}
-\ No newline at end of file
-+}
 diff --git a/src/assets/favicon.png b/src/assets/favicon.png
 index 52355b10cf9ff04261b6aa292d71ec7198bb6de5..39304ffe756afd0280934190316e00993538c6f0 100644
 GIT binary patch
@@ -2588,91 +1876,6 @@ index af2f9bb..63e1fbf 100644
 +    assert!(matches!(player.current_ui, UI::CncMenu));
 +    assert!(!player.cnc_undersized_used);
 +}
-diff --git a/src/server/chunk/chunk_grid.rs b/src/server/chunk/chunk_grid.rs
-index 067e623..1113fb8 100644
---- a/src/server/chunk/chunk_grid.rs
-+++ b/src/server/chunk/chunk_grid.rs
-@@ -10,3 +10,5 @@ use std::cmp::{max, min};
- pub struct ChunkGrid {
--    pub chunks: Vec<Chunk>,
-+    chunks: Vec<Chunk>,
-+    touched: Vec<usize>,
-+    queued: Vec<bool>,
-     pub size: usize,
-@@ -32,2 +34,4 @@ impl ChunkGrid {
-             size,
-+            touched: Vec::new(),
-+            queued: vec![false; size * size],
-             index_offset_x: offset_x,
-@@ -104,3 +108,26 @@ impl ChunkGrid {
-         }
--        self.chunks.get_mut(z as usize * self.size + x as usize)
-+        Some(self.touch(z as usize * self.size + x as usize))
-+    }
-+
-+    // Register all mutable access, including writes through entity and view callbacks.
-+    fn touch(&mut self, index: usize) -> &mut Chunk {
-+        if !self.queued[index] {
-+            self.queued[index] = true;
-+            self.touched.push(index);
-+        }
-+        &mut self.chunks[index]
-+    }
-+
-+    /// Called once after every player has received the tick's packets.
-+    pub fn finish_tick(&mut self) {
-+        for index in self.touched.drain(..) {
-+            self.queued[index] = false;
-+            let bytes = &mut self.chunks[index].packet_buffer.buffer;
-+            // Keep routine update buffers, release large one-off generation bursts.
-+            if bytes.capacity() > 16 * 1024 {
-+                *bytes = Vec::new();
-+            } else {
-+                bytes.clear();
-+            }
-+        }
-     }
-@@ -123,5 +150,5 @@ impl ChunkGrid {
-             for z in min_z..max_z {
--                if let Some(chunk) = self.chunks.get_mut(z as usize * self.size + x as usize) {
--                    callback(chunk, x - self.index_offset_x as i32, z - self.index_offset_z as i32)
--                }
-+                let cx = x - self.index_offset_x as i32;
-+                let cz = z - self.index_offset_z as i32;
-+                callback(self.touch(z as usize * self.size + x as usize), cx, cz);
-             }
-@@ -176,2 +203,29 @@ impl ChunkGrid {
-     }
--}
-\ No newline at end of file
-+}
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+
-+    #[test]
-+    fn only_touched_chunks_need_packet_cleanup() {
-+        let mut grid = ChunkGrid::new(8, 4, 4);
-+        grid.set_block_at(Blocks::Bedrock, -1, 70, -1);
-+        grid.get_chunk_mut(-1, -1).unwrap().packet_buffer.buffer.push(1);
-+        assert!(grid.get_chunk(2, 2).is_some());
-+        assert_eq!(grid.touched.len(), 1);
-+        grid.for_each_in_view(0, 0, 1, |c, _, _| c.packet_buffer.buffer.push(2));
-+        assert_eq!(grid.touched.len(), 4);
-+        grid.get_chunk_mut(3, 3).unwrap().packet_buffer.buffer.resize(32768, 0);
-+        assert_eq!(grid.touched.len(), 5);
-+        grid.finish_tick();
-+        assert!(grid.touched.is_empty());
-+        assert!(grid.chunks.iter().all(|c| c.packet_buffer.buffer.is_empty()));
-+        assert_eq!(grid.get_chunk(3, 3).unwrap().packet_buffer.buffer.capacity(), 0);
-+        assert_eq!(grid.get_block_at(-1, 70, -1), Blocks::Bedrock);
-+        grid.finish_tick();
-+        grid.get_chunk_mut(-1, -1).unwrap().packet_buffer.buffer.push(3);
-+        assert_eq!(grid.touched.len(), 1);
-+        grid.finish_tick();
-+        assert!(grid.get_chunk(-1, -1).unwrap().packet_buffer.buffer.is_empty());
-+    }
-+}
 diff --git a/src/dungeon/crushers.rs b/src/dungeon/crushers.rs
 index 362986e..7cccae6 100644
 --- a/src/dungeon/crushers.rs
@@ -2969,290 +2172,6 @@ index 90572af..b6a115a 100644
 -                }
 -                
                  // Now process secrets for each player's room
-diff --git a/src/main.rs b/src/main.rs
-index d9c9921..5208cc3 100644
---- a/src/main.rs
-+++ b/src/main.rs
-@@ -7,3 +7,3 @@ mod utils;
- 
--use crate::dungeon::door::DoorType::{self, WITHER};
-+use crate::dungeon::door::DoorType;
- use crate::dungeon::dungeon::Dungeon;
-@@ -11,3 +11,3 @@ use crate::dungeon::dungeon_state::DungeonState;
- use crate::dungeon::room::room_data::{RoomData, RoomType};
--use crate::dungeon::room::tic_tac_toe::CellState::X;
-+
- // use crate::dungeon::room::room::Room;
-@@ -16,3 +16,3 @@ use crate::net::packets::packet_buffer::PacketBuffer;
- use crate::net::protocol::play::clientbound;
--use crate::net::protocol::play::clientbound::{AddEffect, PlayerListItem, Teams};
-+use crate::net::protocol::play::clientbound::{AddEffect, PlayerListItem};
- use crate::net::protocol::play::serverbound::EntityInteractionType;
-@@ -20,4 +20,2 @@ use crate::net::run_network::run_network_thread;
- use crate::net::var_int::VarInt;
--use crate::server::block::block_collision::get_block_aabb;
--use crate::server::block::block_parameter::Axis::Z;
- use crate::server::block::block_position::BlockPos;
-@@ -27,4 +25,2 @@ use crate::server::chunk::chunk::Chunk;
- use crate::server::chunk::chunk_grid::ChunkDiff;
--use crate::server::entity::dungeon_mobs::mob_type;
--use crate::server::entity::dungeon_mobs::mob_type::DungeonMobType::ZombieLord;
- use crate::server::entity::entity::{Entity, EntityImpl, NoEntityImpl};
-@@ -32,3 +28,2 @@ use crate::server::entity::entity_metadata::{EntityMetadata, EntityVariant};
- use crate::server::entity::spawn_equipped::spawn_following_nametag;
--// use crate::server::lava_boost::apply_lava_boost;
- use crate::server::player::container_ui::UI;
-@@ -36,3 +31,3 @@ use crate::server::player::player::{Player, GameProfile, GameProfileProperty};
- use crate::server::utils::player_list::player_profile::{PlayerData, GameType};
--use crate::server::player::scoreboard::{ScoreboardLines, CREATE_TEAM, ADD_PLAYER};
-+use crate::server::player::scoreboard::{ScoreboardLines};
- use crate::server::server::Server;
-@@ -40,5 +35,4 @@ use crate::server::utils::chat_component::chat_component_text::ChatComponentText
- use crate::server::utils::color::MCColors;
--use crate::server::utils::dvec3::{self, DVec3};
--use crate::server::utils::sized_string::SizedString;
--use crate::server::world::{self, VIEW_DISTANCE, World};
-+use crate::server::utils::dvec3::DVec3;
-+use crate::server::world::VIEW_DISTANCE;
- use crate::utils::hasher::deterministic_hasher::DeterministicHashMap;
-@@ -47,3 +41,2 @@ use anyhow::Result;
- use chrono::Local;
--use chrono::format::Pad::Zero;
- use include_dir::include_dir;
-@@ -69,9 +62,2 @@
--/// Fixed, deterministic UUID reused for the Mort NPC across every dungeon (both at boot and
--/// every `dungeon_switch::switch_dungeon` rebuild). Because it never changes, a client that
--/// already has a tab-list entry/hidden-nameplate team for this UUID from a *previous* Mort
--/// must have both explicitly removed before a new Mort spawns - see
--/// `dungeon_switch::remove_stale_mort_client_state` - or the client sees a duplicate
--/// `ADD_PLAYER`/`CREATE_TEAM` for already-existing state, which can corrupt its packet
--/// handling for everything else in the same burst (this was the "everything entity-related
--/// breaks after a dungeon switch" bug).
-+/// Stable profile across dungeon switches. The hidden team lives for the connection.
- pub const MORT_UUID_STR: &str = "550e8400-e29b-41d4-a716-446655440000";
-@@ -81,7 +67,9 @@ pub const MORT_UUID_STR: &str = "550e8400-e29b-41d4-a716-446655440000";
- /// rebuilds the dungeon from scratch.
--pub struct MortImpl {
--    /// `Entity::ticks_existed` of the last interaction we acted on, so a single
--    /// right-click that arrives as two `UseEntity` packets (InteractAt + Interact)
--    /// only opens the menu once. `u32::MAX` = "never interacted yet".
--    last_interact_tick: u32,
-+pub struct MortImpl;
-+
-+// InteractAt, Interact and Swing can all belong to a single physical click.
-+fn open_mort(player: &mut Player) {
-+    if player.last_mort_tick.map_or(false, |t| player.ticks_existed.wrapping_sub(t) < 4) { return; }
-+    player.last_mort_tick = Some(player.ticks_existed);
-+    player.open_ui(UI::MortReadyUpMenu);
- }
-@@ -116,27 +104,2 @@ impl EntityImpl for MortImpl {
- 
--            // First create the hidden team to prevent vanilla nameplate from showing
--            buffer.write_packet(&Teams {
--                name: SizedString::truncated("npc_hide"),
--                display_name: SizedString::truncated("npc_hide"),
--                prefix: SizedString::truncated(""),
--                suffix: SizedString::truncated(""),
--                name_tag_visibility: SizedString::truncated("never"),
--                color: 0,
--                players: vec![],
--                action: CREATE_TEAM,
--                friendly_flags: 0,
--            });
--
--            // Then add Mort to the hidden team
--            buffer.write_packet(&Teams {
--                name: SizedString::truncated("npc_hide"),
--                display_name: SizedString::truncated("npc_hide"),
--                prefix: SizedString::truncated(""),
--                suffix: SizedString::truncated(""),
--                name_tag_visibility: SizedString::truncated("never"),
--                color: 0,
--                players: vec![SizedString::truncated("Mort")],
--                action: ADD_PLAYER,
--                friendly_flags: 0,
--            });
-         }
-@@ -144,3 +107,3 @@ impl EntityImpl for MortImpl {
- 
--    fn tick(&mut self, entity: &mut Entity, _: &mut PacketBuffer) {
-+    fn tick(&mut self, entity: &mut Entity, buffer: &mut PacketBuffer) {
-         // Same "personal space" facing reaction dungeon mobs get while idle (see
-@@ -158,24 +121,15 @@ impl EntityImpl for MortImpl {
-         if let Some(player_pos) = nearest_player_pos {
--            crate::server::entity::dungeon_mobs::ai::movement::face_toward(entity, player_pos);
-+            use crate::server::entity::dungeon_mobs::ai::movement::yaw_towards;
-+            let yaw = yaw_towards(player_pos.x - mort_pos.x, player_pos.z - mort_pos.z);
-+            let angle = |v: f32| (v * 256.0 / 360.0) as i32 as i8;
-+            if angle(entity.yaw) != angle(yaw) {
-+                entity.yaw = yaw;
-+                buffer.write_packet(&clientbound::EntityYawRotate {
-+                    entity_id: VarInt(entity.id), yaw: angle(yaw),
-+                });
-+            }
-         }
-     }
--    fn interact(&mut self, entity: &mut Entity, player: &mut Player, action: &EntityInteractionType) -> bool {
--        // Right-clicking an entity is how you talk to Mort on Hypixel. In the 1.8
--        // protocol a right-click on an entity is delivered as `InteractAt` (type 2,
--        // carries the hit vector) - NOT `Interact` (type 0) - so the old code, which
--        // returned early on `InteractAt` and only opened on `Interact`, never fired on
--        // an actual right-click. Left-click (`Attack`) is not a valid way to open Mort,
--        // so it's ignored here rather than used as a stand-in.
--        if *action == EntityInteractionType::Attack {
--            return false;
--        }
--        // Some clients send both `InteractAt` and `Interact` for one right-click;
--        // debounce on the tick so a single click opens the menu only once. Still report
--        // `true` on the debounced duplicate - it's the same click as the one that opened
--        // the menu, so the held item shouldn't also fire for it.
--        if entity.ticks_existed == self.last_interact_tick {
--            return true;
--        }
--        self.last_interact_tick = entity.ticks_existed;
--        player.open_ui(UI::MortReadyUpMenu);
-+    fn interact(&mut self, _: &mut Entity, player: &mut Player, _: &EntityInteractionType) -> bool {
-+        open_mort(player);
-         true
-@@ -247,3 +201,3 @@ pub fn populate_dungeon_world(server: &mut Server) -> anyhow::Result<()> {
-                 EntityMetadata::new(EntityVariant::Player),
--                MortImpl { last_interact_tick: u32::MAX },
-+                MortImpl,
-                 Some(mort_uuid),
-@@ -458,2 +412,3 @@ pub fn populate_dungeon_world(server: &mut Server) -> anyhow::Result<()> {
- async fn main() -> Result<()> {
-+    crate::net::protocol::login::serverbound::load_skin();
-     let (network_tx, network_rx) = unbounded_channel::<NetworkThreadMessage>();
-@@ -580,3 +535,6 @@ async fn main() -> Result<()> {
- 
--    let dungeon = if practice_mode {
-+    let p3_mode = matches!(args.get(1).map(String::as_str), Some("p3" | "--p3"));
-+    let dungeon = if p3_mode {
-+        Dungeon::from_layout(Vec::new(),Vec::new())?
-+    } else if practice_mode {
-         println!("Launching in PRACTICE mode - use /practice <room> <door> in-game to load a room.");
-@@ -623,87 +581,8 @@ async fn main() -> Result<()> {
- 
--    // Load the bossroom at fixed coordinates first
--    // {
--    //     // Load the bossroom JSON data
--    //     let bossroom_json = include_str!("room_data/146,bossroom,-8,-8.json");
--    //     let bossroom_data = RoomData::from_raw_json(bossroom_json);
--    //     
--    //     // Extract dimensions before using bossroom_data
--    //     let bossroom_width = bossroom_data.width;
--    //     let bossroom_length = bossroom_data.length;
--    //     let bossroom_height = bossroom_data.height;
--    //     
--    //     // Store boss room dimensions in dungeon for detection
--    //     server.dungeon.boss_room_width = bossroom_width;
--    //     server.dungeon.boss_room_length = bossroom_length;
--    //     server.dungeon.boss_room_height = bossroom_height;
--    //     
--    //     // Create a single segment for the bossroom at the specified coordinates
--    //     let bossroom_segments = vec![crate::dungeon::room::room::RoomSegment {
--    //         x: 0, // This will be overridden by our custom positioning
--    //         z: 0, // This will be overridden by our custom positioning
--    //         neighbours: [None; 4],
--    //     }];
--    //     
--    //     // Create the bossroom with North rotation (no rotation)
--    //     let bossroom = Room::new(
--    //         bossroom_segments,
--    //         &[], // empty doors array
--    //         bossroom_data,
--    //     );
--    //     
--    //     // Override the corner position to spawn at -8, 254, -8
--    //     // We need to manually load the bossroom since it's not part of the regular dungeon grid
--    //     let corner = BlockPos { x: -8, y: 254, z: -8 };
--    //     
--    //     // Update the dungeon's boss room corner to match the actual loaded position
--    //     server.dungeon.boss_room_corner = corner;
--    //     
--    //     // Manually load the bossroom blocks at the specified position
--    //     for (i, block) in bossroom.room_data.block_data.iter().enumerate() {
--    //         if *block == Blocks::Air {
--    //             continue;
--    //         }
--    //         
--    //         let block = block.clone();
--    //         // No rotation needed since we're placing it directly
--    //         
--    //         let ind = i as i32;
--    //         let x = ind % bossroom.room_data.width;
--    //         let z = (ind / bossroom.room_data.width) % bossroom.room_data.length;
--    //         let y = bossroom.room_data.bottom + ind / (bossroom.room_data.width * bossroom.room_data.length);
--    //         
--    //         // Place the block at the world position
--    //         server.world.set_block_at(block, corner.x + x, y, corner.z + z);
--    //     }
--    //     
--    //     println!("Bossroom loaded at coordinates: x={}, y={}, z={} with dimensions: {}x{}x{}", 
--    //         corner.x, corner.y, corner.z, 
--    //         server.dungeon.boss_room_width, 
--    //         server.dungeon.boss_room_length, 
--    //         server.dungeon.boss_room_height);
--    //     
--    //     // Bossroom chunks will be sent to players individually when they get near it
--    //     // No need to send to all players immediately - this saves bandwidth and memory
--    //     let bossroom_chunk_x_min = corner.x >> 4;
--    //     let bossroom_chunk_z_min = corner.z >> 4;
--    //     let bossroom_chunk_x_max = (corner.x + bossroom.room_data.width) >> 4;
--    //     let bossroom_chunk_z_max = (corner.z + bossroom.room_data.length) >> 4;
--    //     
--    //     let total_chunks = (bossroom_chunk_x_max - bossroom_chunk_x_min + 1) * (bossroom_chunk_z_max - bossroom_chunk_z_min + 1);
--    //     println!("Bossroom loaded with {} chunks ({}x{}), will be sent to players when they get near", 
--    //         total_chunks, bossroom_chunk_x_max - bossroom_chunk_x_min + 1, bossroom_chunk_z_max - bossroom_chunk_z_min + 1);
--    // }
--
--    populate_dungeon_world(&mut server)?;
--
--    // let zombie_spawn_pos = DVec3 {
--    //     x: 25.0,
--    //     y: 69.0,
--    //     z: 25.0,
--    // };
--
--    // let zombie = Entity::create_at(EntityType::Zombie, zombie_spawn_pos, server.world.new_entity_id());
--    // let path = Pathfinder::find_path(&zombie, &BlockPos { x: 10, y: 69, z: 10 }, &server.world)?;
--
--    // server.world.entities.insert(zombie.entity_id, zombie);
-+    if p3_mode {
-+        crate::dungeon::p3::drill::load(&mut server)?;
-+    } else {
-+        populate_dungeon_world(&mut server)?;
-+    }
-+
- 
-@@ -921,4 +800,4 @@ async fn main() -> Result<()> {
- 
--            // Send action bar every 5 ticks
--            if player.ticks_existed % 5 == 0 {
-+            if player.p3.is_some() { crate::dungeon::p3::drill::tick(player); }
-+            else if player.ticks_existed % 5 == 0 {
-                 let stats = &player.dungeon_stats;
-@@ -1120,4 +999,4 @@ async fn main() -> Result<()> {
-                         player.write_packet(&DisplayScoreboard {
--                            position: -1, // -1 means hide the scoreboard
--                            score_name: "SBScoreboard".into(),
-+                            position: 1, // clear the sidebar using an empty objective
-+                            score_name: "".into(),
-                         });
-@@ -1144,4 +1023,4 @@ async fn main() -> Result<()> {
-                 player.write_packet(&DisplayScoreboard {
--                    position: -1, // -1 means hide the scoreboard
--                    score_name: "SBScoreboard".into(),
-+                    position: 1, // clear sidebar
-+                    score_name: "".into(),
-                 });
-@@ -1331,5 +1210,3 @@ async fn main() -> Result<()> {
-         }
--        for chunk in &mut server.world.chunk_grid.chunks {
--            chunk.packet_buffer = PacketBuffer::new();
--        }
-+        server.world.chunk_grid.finish_tick();
-         // println!("time elapsed {:?}", start.elapsed());
 diff --git a/src/net/protocol/login/serverbound.rs b/src/net/protocol/login/serverbound.rs
 index dd7a800..3b701a4 100644
 --- a/src/net/protocol/login/serverbound.rs
@@ -4388,235 +3307,6 @@ index 877a91d..ec3ac27 100644
 +#[cfg(test)]
 +#[path = "practice_tests.rs"]
 +mod practice_tests;
-diff --git a/src/server/player/player.rs b/src/server/player/player.rs
-index 8eec5e5..a834d2d 100644
---- a/src/server/player/player.rs
-+++ b/src/server/player/player.rs
-@@ -17,13 +17,8 @@ use crate::server::world::World;
- use std::collections::HashMap;
--use std::ops::Index;
- use tokio::sync::mpsc::UnboundedSender;
- use uuid::Uuid;
--use crate::server::items::item_stack::ItemStack;
- 
--/// type alias to represent a client's user id.
--///
--/// alias for a u32
-+
- pub type ClientId = u32;
- 
--// add uuid
- #[derive(Debug, Clone)]
-@@ -71,3 +66,4 @@ pub struct Player {
-     pub current_ui: UI,
--    // pub current_ui: UI,
-+    pub pickaxe_mode: crate::server::commands::PickaxeMode,
-+    pub p3: Option<crate::dungeon::p3::drill::Run>,
-     pub current_terminal: Option<Terminal>,
-@@ -97,13 +93,3 @@ pub struct Player {
- 
--    /// World tick of the last `PlayerBlockPlacement` packet that fired a right-click ability
--    /// (Etherwarp/Instant Transmission, Ender Pearl, Wither Impact, ...) while a block was within
--    /// normal reach. Real vanilla 1.8 sends *two* `PlayerBlockPlacement` packets for one physical
--    /// right-click whenever a block is in reach but the held item has no server-registered
--    /// "use on block" behavior (which none of these items do): one targeting the real block, then
--    /// a fallback packet - confirmed live via `[RECONCILE-DEBUG]`/`[ETHERWARP-DEBUG]` logging,
--    /// which showed both `server_teleport` calls for a single click landing in the *same* world
--    /// tick, each computed from the position the other had just set - i.e. one click producing
--    /// two stacked one-tile hops, which is exactly "sends me one more over." Same root cause and
--    /// same fix shape as `last_entity_interact_tick` above (that one guards the analogous
--    /// two-packets-per-click quirk for `UseEntity`), just for this different packet type.
-+    /// Deduplicate the targeted placement and air-use packets sent by one click.
-     pub last_block_ability_tick: u64,
-@@ -111,3 +97,3 @@ pub struct Player {
-     // Lava bounce tracking
--    pub in_lava: bool,
-+    pub chest_boost_tick: u64,
-     pub lava_bounce_last_tick: u64,
-@@ -134,3 +120,3 @@ pub struct Player {
-     /// Whether the "Undersized party!" head in the CNC menu has already been clicked this menu
--    /// session - it's single-use per opening, reset to `false` each time `/cnc` (re)opens the
-+    /// session - it's single-use per opening, reset to `false` each time `/newrun` (re)opens the
-     /// menu (see `Cnc::run`), not per-player-lifetime.
-@@ -153,2 +139,3 @@ pub struct Player {
-     /// in the same burst as (or right after) a hundred-plus still-unmeshed chunks.
-+    pub last_mort_tick: Option<u32>,
-     pub pending_chunk_sync: Vec<(i32, i32)>,
-@@ -274,2 +261,3 @@ impl Player {
-             network_tx: server.network_tx.clone(),
-+            pickaxe_mode: crate::server::commands::PickaxeMode::load(&profile.username),
-             profile,
-@@ -305,2 +293,3 @@ impl Player {
-             current_ui: UI::None,
-+            p3: None,
-             current_terminal: None,
-@@ -320,3 +309,3 @@ impl Player {
-             // Lava bounce tracking
--            in_lava: false,
-+            chest_boost_tick: 0,
-             lava_bounce_last_tick: 0,
-@@ -339,2 +328,3 @@ impl Player {
- 
-+            last_mort_tick: None,
-             pending_chunk_sync: Vec::new(),
-@@ -384,3 +374,2 @@ impl Player {
- 
--        // self.last_position = self.position;
-         self.position = DVec3::new(x, y, z);
-@@ -390,4 +379,2 @@ impl Player {
- 
--        // Check for lava bounce
--        // self.check_lava_bounce();
-     }
-@@ -511,51 +498,2 @@ impl Player {
- 
--    // /// Check for lava bounce when player enters lava
--    // fn check_lava_bounce(&mut self) {
--    //     use crate::server::block::blocks::Blocks;
--    //     use crate::net::protocol::play::clientbound::EntityVelocity;
--    //     use crate::net::var_int::VarInt;
--    //     
--    //     let world = self.world_mut();
--    //     let block_pos = DVec3::new(
--    //         self.position.x.floor(),
--    //         self.position.y.floor(),
--    //         self.position.z.floor(),
--    //     );
--    //     
--    //     // Check if player's feet are touching lava surface (at floor level)
--    //     let feet_block = world.get_block_at(block_pos.x as i32, block_pos.y as i32, block_pos.z as i32);
--    //     let in_lava = match feet_block {
--    //         Blocks::Lava { .. } | Blocks::FlowingLava { .. } => true,
--    //         _ => false,
--    //     };
--    //     
--    //     let was_in_lava = self.in_lava;
--    //     self.in_lava = in_lava;
--    //     
--    //     // Only bounce when entering lava (not already in lava) and if enabled
--    //     if in_lava && !was_in_lava && self.lava_bounce_enabled {
--    //         let current_tick = world.tick_count;
--    //         const LAVA_BOUNCE_COOLDOWN_TICKS: u64 = 10; // 500ms cooldown like Java
--    //         
--    //         // Use a shorter cooldown for 0 ping to prevent double bouncing
--    //         const SHORT_BOUNCE_COOLDOWN_TICKS: u64 = 5; // 250ms for 0 ping scenarios
--    //         
--    //         if current_tick - self.lava_bounce_last_tick >= SHORT_BOUNCE_COOLDOWN_TICKS {
--    //             
--    //             // Apply upward velocity for lava bounce
--    //             const LAVA_BOUNCE_VELOCITY: f64 = 0.5; // Upward velocity for instant surface bounce
--    //             
--    //             self.write_packet(&EntityVelocity {
--    //                 entity_id: VarInt(self.entity_id),
--    //                 velocity_x: (0.0 * 8000.0) as i16, // Keep horizontal motion
--    //                 velocity_y: (LAVA_BOUNCE_VELOCITY * 8000.0) as i16, // Upward bounce
--    //                 velocity_z: (0.0 * 8000.0) as i16, // Keep horizontal motion
--    //             });
--    //             
--    //             self.lava_bounce_last_tick = current_tick;
--    //             
--    //         }
--    //     }
--    // }
--    
-     pub fn collision_aabb(&self) -> AABB {
-@@ -747,13 +685,8 @@ impl Player {
-     pub fn open_ui(&mut self, ui: UI) {
-+        let returned = self.current_ui == UI::Inventory && ui != UI::Inventory
-+            && self.inventory.return_cursor();
-         self.current_ui = ui;
--        // kind of temporary solution,
--        // instead of just putting the item in an available slot if it is dragged
--        if ui == UI::Inventory { 
--            if let ItemSlot::Filled(item, _) = self.inventory.dragged_item { 
--                self.write_packet(&SetSlot {
--                    window_id: -1,
--                    slot: 0,
--                    item_stack: Some(item.get_item_stack()),
--                })
--            }
-+        if returned {
-+            self.save_layout();
-+            self.sync_inventory();
-         }
-diff --git a/src/server/server.rs b/src/server/server.rs
-index 535152d..5703030 100644
---- a/src/server/server.rs
-+++ b/src/server/server.rs
-@@ -5,3 +5,2 @@ use crate::net::internal_packets::{MainThreadMessage, NetworkThreadMessage};
- use crate::net::packets::packet::ProcessPacket;
--use crate::net::packets::packet_serialize::PacketSerializable;
- use crate::net::protocol::play::clientbound::{AddEffect, CustomPayload, EntityProperties, JoinGame, PlayerAbilities, PlayerListHeaderFooter, PositionLook};
-@@ -9,5 +8,4 @@ use crate::net::var_int::VarInt;
- use crate::server::block::blocks::Blocks;
--use crate::server::items::Item;
- use crate::server::player::attribute::{Attribute, AttributeMap, AttributeModifier};
--use crate::server::player::inventory::ItemSlot;
-+use crate::server::player::inventory::Inventory;
- use crate::server::player::player::Player;
-@@ -48,2 +46,3 @@ pub struct Server {
-     /// a distinct server launch mode, not an in-game toggle available on a normal dungeon run.
-+    pub p3_mode: bool,
-     pub practice_mode: bool,
-@@ -64,2 +63,3 @@ impl Server {
-             door_type_blocks,
-+            p3_mode: false,
-             practice_mode: false,
-@@ -87,3 +87,3 @@ impl Server {
-                     use crate::net::protocol::play::clientbound::EntityVelocity;
--                    use crate::net::var_int::VarInt;
-+
-                     
-@@ -173,2 +173,19 @@ impl Server {
- 
-+                // Create one hidden team per connection, before any NPC spawns.
-+                // Re-entering a chunk must not issue another CREATE_TEAM.
-+                {
-+                    use crate::server::utils::sized_string::SizedString;
-+                    player.write_packet(&crate::net::protocol::play::clientbound::Teams {
-+                        name: SizedString::truncated("npc_hide"),
-+                        display_name: SizedString::truncated("npc_hide"),
-+                        prefix: SizedString::truncated(""),
-+                        suffix: SizedString::truncated(""),
-+                        name_tag_visibility: SizedString::truncated("never"),
-+                        color: 0,
-+                        players: vec![SizedString::truncated("Mort")],
-+                        action: crate::server::player::scoreboard::CREATE_TEAM,
-+                        friendly_flags: 0,
-+                    });
-+                }
-+
-                 // Full chunk+entity resync around the player's current position - also reused
-@@ -196,2 +213,3 @@ impl Server {
-                 // (e.g. OdinClient's `LocationUtils`) depend on this line actually arriving.
-+                self.world.player_info.bind_local_skin(&player.profile);
-                 player.write_packet(&self.world.player_info.new_packet());
-@@ -235,20 +253,3 @@ impl Server {
- 
--                player.inventory.set_slot(ItemSlot::Filled(Item::AspectOfTheVoid, 1), 37);
--                player.inventory.set_slot(ItemSlot::Filled(Item::DiamondPickaxe, 1), 38);
--                player.inventory.set_slot(ItemSlot::Filled(Item::SpiritSceptre, 1), 39);
--                player.inventory.set_slot(ItemSlot::Filled(Item::EnderPearl, 16), 43);
--                player.inventory.set_slot(ItemSlot::Filled(Item::MagicalMap, 1), 44);
--                player.inventory.set_slot(ItemSlot::Filled(Item::Hyperion, 1), 36);
--                player.inventory.set_slot(ItemSlot::Filled(Item::TacticalInsertion, 16), 41);
--                player.inventory.set_slot(ItemSlot::Filled(Item::SuperboomTNT, 64), 40);
--                player.inventory.set_slot(ItemSlot::Filled(Item::GoldenAxe, 1), 13);
--                player.inventory.set_slot(ItemSlot::Filled(Item::Terminator, 1), 42);
--                player.inventory.set_slot(ItemSlot::Filled(Item::BonzoStaff, 1), 14);
--                player.inventory.set_slot(ItemSlot::Filled(Item::JerryChineGun, 1), 15);
--                player.inventory.set_slot(ItemSlot::Filled(Item::VanillaChest, 64), 16);
--                // Boots armor slot (5=helmet, 6=chestplate, 7=leggings, 8=boots) - was previously
--                // only given via the `/depthstrider` testing command; now on by default so water
--                // in the dungeon doesn't slow players down without them having to ask for it.
--                player.inventory.set_slot(ItemSlot::Filled(Item::DepthStriderBoots, 1), 8);
--
-+                player.inventory = Inventory::load(&player.profile.username);
-                 player.sync_inventory();
-@@ -321,2 +322,3 @@ impl Server {
- 
-+                if self.p3_mode { crate::dungeon::p3::drill::join(&mut player); }
-                 self.world.players.insert(client_id, player);
 diff --git a/src/server/block/block_interact_action.rs b/src/server/block/block_interact_action.rs
 index 121bff4..0af3a9b 100644
 --- a/src/server/block/block_interact_action.rs
@@ -4841,3 +3531,1782 @@ index bb04ccd..9ef72e1 100644
 -//     None
 -// }
 \ No newline at end of file
+diff --git a/src/dungeon/p3/drill.rs b/src/dungeon/p3/drill.rs
+new file mode 100644
+index 0000000..8a2a3e1
+--- /dev/null
++++ b/src/dungeon/p3/drill.rs
+@@ -0,0 +1,488 @@
++//! Solo drills in the captured arena. All changing blocks are per-player previews.
++use crate::server::{player::{player::Player,terminal::{Terminal,TerminalType},container_ui::UI},server::Server,utils::dvec3::DVec3,block::{block_position::BlockPos,blocks::Blocks}};
++use crate::net::protocol::play::clientbound::{BlockChange,PlayerAbilities};
++use rand::seq::SliceRandom;
++type Pos=(i32,i32,i32);
++// Bossroom starts at (-8,-8) and spans 142 by 155 blocks.
++pub(crate) const ARENA_CHUNKS: (i32,i32,i32,i32) = (-1,8,-1,9);
++const STATIONS:[&[Pos];4]=[
++ &[(111,113,73),(111,119,79),(89,112,92),(89,122,101),(94,124,113),(106,124,113)],
++ &[(68,109,121),(59,120,122),(47,109,121),(39,108,143),(40,124,122),(27,124,127),(23,132,138)],
++ &[(-3,109,112),(-3,119,93),(19,123,93),(-3,109,77),(14,122,55),(2,122,55)],
++ &[(41,109,29),(44,121,29),(67,109,29),(72,115,48),(84,121,34),(86,128,46)]];
++const START:[Pos;4]=[(100,119,72),(76,124,137),(10,119,111),(31,119,45)];
++// Clockwise around the arena, looking through each entrance.
++const ENTRY_YAW:[f32;4]=[0.,90.,180.,-90.];
++fn enter(p:&mut Player,sec:usize){
++    warp_at(p,START[sec],ENTRY_YAW[sec],8.);
++}
++const DEVICE:[Pos;4]=[(108,120,93),(60,132,140),(0,120,77),(63,127,36)];
++const NAMES:[&str;4]=["Simon Says","Lamps","Row alignment","Targets"];
++const FACING:[f32;4]=[-90.,0.,90.,0.];
++const TOUR:[Pos;4]=[(54,225,74),(63,166,87),(100,119,72),(61,65,77)];
++const TERMS:[TerminalType;5]=[TerminalType::Order,TerminalType::Panes,TerminalType::Rubix,TerminalType::Select,TerminalType::StartsWith];
++fn point(b:BlockPos)->Pos{(b.x,b.y,b.z)}
++fn vec((x,y,z):Pos)->DVec3{DVec3::new(x as f64+0.5,y as f64,z as f64+0.5)}
++fn level(n:usize)->usize{STATIONS[n].len()-2}
++fn mask(n:usize)->u16{(1<<(STATIONS[n].len()+1))-1}
++fn target(i:usize)->Pos{(63+(i%3) as i32,126+2*(i/3) as i32,50)}
++fn light(i:usize)->Pos{(111,120+(i/4) as i32,92+(i%4) as i32)}
++fn paint(p:&mut Player,(x,y,z):Pos,state:u16){p.p3_preview.insert((x,y,z));p.write_packet(&BlockChange{block_pos:BlockPos::new(x,y,z),block_state:state});}
++fn grounded(p:&mut Player){p.write_packet(&PlayerAbilities{invulnerable:true,flying:false,allow_flying:false,creative_mode:false,fly_speed:0.0,walk_speed:0.5});}
++fn warp(p:&mut Player,pos:Pos,yaw:f32){warp_at(p,pos,yaw,0.);}
++fn warp_at(p:&mut Player,pos:Pos,yaw:f32,pitch:f32){
++    let mut v=vec(pos);
++    // Carpeted levers have a 1/16-block surface above the gold platform.
++    if p.world_mut().get_block_at(pos.0,pos.1-1,pos.2).get_block_state_id()>>4==171 {
++        v.y-=15./16.;
++    }
++    p.lava_bounce_last_tick=0;
++    p.chest_boost_tick=0;
++    // Reset only the client-side device blocks, without reloading the arena.
++    for (x,y,z) in std::mem::take(&mut p.p3_preview) {
++        let block_state=p.world_mut().get_block_at(x,y,z).get_block_state_id();
++        p.write_packet(&BlockChange{block_pos:BlockPos::new(x,y,z),block_state});
++    }
++    p.server_teleport(v,yaw,pitch,0);
++    p.yaw=yaw;p.pitch=pitch;p.last_position=v;
++    crate::server::server::prioritize_terrain(p);
++    grounded(p);
++}
++pub fn load(s:&mut Server)->anyhow::Result<()>{
++    let r=s.room_data_storage.values().find(|r|r.name=="Bossroom").ok_or_else(||anyhow::anyhow!("Missing bossroom export"))?;
++    anyhow::ensure!((r.width,r.length,r.bottom)==(142,155,0)&&r.block_data.len()==142*155*255,"Unexpected bossroom dimensions");
++    // Write directly to sections: the initial terrain is delivered as chunks, not millions of block changes.
++    for (i,b) in r.block_data.iter().enumerate(){
++        if *b==Blocks::Air {continue}
++        let x=(i%142) as i32-8;let z=((i/142)%155) as i32-8;let y=(i/(142*155)) as i32;
++        let c=s.world.chunk_grid.get_chunk_mut(x>>4,z>>4).unwrap();
++        c.get_or_put_section((y>>4) as usize).as_mut().unwrap().set_block_at(*b,x&15,y&15,z&15);
++    }
++    s.world.set_spawn_point(vec(START[0]),ENTRY_YAW[0],8.);
++    s.p3_mode=true;
++    println!("P3 solo practice loaded. /p3 help for commands.");
++    Ok(())
++}
++#[derive(Debug)]
++pub struct Run{
++    sec:usize, all:bool,device_only:bool, done:u16, active:Option<usize>, order:[TerminalType;5],
++    start:Option<u32>,split:Option<u32>,finish:Option<u32>,last:Option<u32>,
++    seq:[usize;16],round:usize,input:usize,show:Option<u32>, lamps:[u8;5],rows:[u8;5],shots:usize,
++    repaint:bool, tour:bool
++}
++impl Run{
++ pub(crate) fn refresh(&mut self){ self.repaint=true; }
++ fn new(sec:usize,all:bool,device_only:bool)->Self{
++    let mut rng=rand::rng();let mut order=TERMS;order.shuffle(&mut rng);
++    let mut seq=std::array::from_fn(|i|i);seq.shuffle(&mut rng);
++    // Keep the first nine choices a permutation of all target cells.
++    if sec==3 {seq=std::array::from_fn(|i|i);seq[..9].shuffle(&mut rng);}
++    Self{sec,all,device_only,done:0,active:None,order,start:None,split:None,finish:None,last:None,
++      seq,round:0,input:0,show:None,lamps:std::array::from_fn(|_|rand::random_range(0..3)),
++      rows:std::array::from_fn(|_|rand::random_range(1..5)),shots:0,repaint:true,tour:false}
++ }
++ fn clock(&mut self,t:u32){self.start.get_or_insert(t);self.split.get_or_insert(t);}
++ fn device(&self)->usize{STATIONS[self.sec].len()}
++ fn solved(&self)->bool{self.done&(1<<self.device())!=0}
++ fn hint(&self)->String{
++    if self.tour{return "/boss p1-p4 to explore  |  /p3 to start".into()}
++    if self.finish.is_some(){return "Finished! /p3 retry or /p3".into()}
++    if !self.device_only {
++        for (i,&(x,y,z)) in STATIONS[self.sec].iter().enumerate(){
++            if self.done&(1<<i)==0{return format!("{}  {} {} {}",if i<level(self.sec){"Terminal"}else{"Lever"},x,y,z)}
++        }
++    }
++    match self.sec{
++        0 if self.round>0=>format!("Simon Says  {}/5  {}",self.round,if self.show.is_some(){"Watch"}else{"Repeat"}),
++        3=>format!("Shoot emerald  {}/9",self.shots),
++        _=>format!("{}  /p3 device",NAMES[self.sec])
++    }
++ }
++ fn draw(&self,p:&mut Player){
++    for (i,&q) in STATIONS[self.sec].iter().enumerate(){
++      if self.done&(1<<i)!=0 {paint(p,q,133<<4);}
++    }
++    if self.solved(){return}
++    match self.sec{
++        0=>for i in 0..16 {paint(p,light(i),49<<4);},
++        1=>for x in 0..5 {for y in 0..3 {
++            paint(p,(58+x,133+y,143),if self.lamps[x as usize]==y as u8{124<<4}else{123<<4});
++        }},
++        2=>for y in 0..5 {for x in 0..5 {
++            paint(p,(-3,120+y,75+x),if x==self.rows[y as usize] as i32 {if x==0{133<<4}else{169<<4}}else if x==0{35<<4|5}else{35<<4|15});
++        }},
++        _=>for i in 0..9{paint(p,target(i),if self.seq.get(self.shots)==Some(&i){133<<4}else{159<<4|14});}
++    }
++ }
++ fn mark(&mut self,p:&mut Player,i:usize){
++    if self.done&(1<<i)!=0{return}
++    let t=p.ticks_existed;self.clock(t);self.done|=1<<i;
++    if i<self.device(){paint(p,STATIONS[self.sec][i],133<<4);}
++    p.send_message(&format!("§a{} complete! §7({}/{})",if i==self.device(){NAMES[self.sec]}else if i<level(self.sec){"Terminal"}else{"Lever"},self.done.count_ones(),if self.device_only{1}else{self.device()+1}));
++    if self.device_only||self.done==mask(self.sec){
++       p.send_message(&format!("§bS{} split §f{:.2}s",self.sec+1,(t-self.split.unwrap()) as f32/20.));
++       if self.all&&self.sec<3 {
++          let started=self.start;*self=Self::new(self.sec+1,true,false);self.start=started;self.split=Some(t);
++          p.send_message(&format!("§aSection {} ready. §7Continue {}.",self.sec+1,["south","west","north","east"][self.sec]));
++       }else{
++          self.finish=Some(t);
++          p.send_message(&format!("§6P3 practice complete! §f{:.2}s §7• /p3 retry",(t-self.start.unwrap()) as f32/20.));
++       }
++    }
++ }
++ fn begin_device(&mut self,p:&mut Player){
++    warp(p,DEVICE[self.sec],FACING[self.sec]);self.repaint=true;
++    p.send_message(match self.sec{
++       0=>"§ePress the stone button. Repeat the flashing pattern for five rounds.",
++       1=>"§eFlip the lever corresponding to the lit lamp in each column.",
++       2=>"§eClick each row to cycle its light toward the green edge at Z 75.",
++       _=>"§eUse the Terminator in slot 7 to shoot each emerald target."
++    });
++ }
++ fn press(&mut self,p:&mut Player,q:Pos)->bool{
++    if self.tour||self.finish.is_some(){return false}
++    let t=p.ticks_existed;
++    if self.last==Some(t){return true}
++    let idx=STATIONS[self.sec].iter().position(|&s|s==q);
++    if let Some(i)=idx{
++        if self.device_only||self.done&(1<<i)!=0{return true}
++        self.last=Some(t);self.clock(t);
++        if i<level(self.sec){
++            self.active=Some(i);
++            let typ=self.order[i];let rand=rand::random_range(if typ==TerminalType::Select{0..16}else{0..10});
++            let mut board=Terminal::new(typ,rand);
++            // Reject a randomly generated board with no moves left.
++            for _ in 0..10 {
++                if board.solution.values().any(|&v|v==0) || matches!(typ,TerminalType::Order|TerminalType::Rubix){break;}
++                board=Terminal::new(typ,rand);
++            }
++            p.current_terminal=Some(board);
++            p.open_ui(UI::TerminalUI{typ,rand});
++        }else{self.mark(p,i)}
++        return true
++    }
++    if self.solved(){return false}
++    let (x,y,z)=q;
++    match self.sec{
++      0 if q==(110,121,91)=>{self.clock(t);self.round=1;self.input=0;self.show=Some(t+6);self.draw(p);}
++      0 if x==111&&(120..124).contains(&y)&&(92..96).contains(&z)=>{
++         if self.show.is_some()||self.round==0{return true}
++         if q!=light(self.seq[self.input]){p.send_message("§cWrong tile. Replay the round.");self.input=0;self.show=Some(t+8);}
++         else{self.input+=1;if self.input==self.round{
++            if self.round==5{self.mark(p,self.device());}
++            else{self.round+=1;self.input=0;self.show=Some(t+6);}
++         }}
++      }
++      1 if (58..63).contains(&x)&&(133..136).contains(&y)&&z==142=>{
++         self.clock(t);
++         let lamp=&mut self.lamps[(x-58) as usize];
++         if *lamp==(y-133) as u8{*lamp=3;self.draw(p);}
++         if self.lamps==[3;5]{self.mark(p,self.device());}
++      }
++      2 if x== -3&&(120..125).contains(&y)&&(75..80).contains(&z)=>{
++         self.clock(t);let v=&mut self.rows[(y-120) as usize];*v=(*v+1)%5;self.draw(p);
++         if self.rows==[0;5]{self.mark(p,self.device());}
++      }
++      _=>return false
++    }
++    self.last=Some(t);true
++ }
++}
++pub fn join(p:&mut Player){
++    p.p3=Some(Run::new(0,true,false));grounded(p);
++    p.send_message("§6P3 practice §7• Follow the coordinates or /p3 next. Timer starts on first interaction. /p3 help");
++}
++pub fn command(p:&mut Player,cmd:&str,arg:&str){
++    if !p.server_mut().p3_mode {p.send_message("§eLaunch with rustclear p3 in Terminal to practice.");return}
++    let mut r=Run::new(0,true,false);
++    if cmd=="boss" {
++        let i=match arg{""|"p1"=>0,"p2"=>1,"p3"=>2,"p4"=>3,_=>{p.send_message("§e/boss p1, p2, p3 or p4");return}};
++        r.tour=true;
++        // P3 uses its actual entry. Other floors face inward from a central ledge.
++        if i==2 {enter(p,0)} else {
++            let (x,_,z)=TOUR[i];
++            warp_at(p,TOUR[i],((x-63) as f32).atan2((76-z) as f32).to_degrees(),5.);
++        }p.send_message("§bArena tour only. Flight off. /p3 to return.");
++    } else{
++        match arg{
++         ""|"start"=>(),
++         "s1"|"s2"|"s3"|"s4"=>r=Run::new((arg.as_bytes()[1]-b'1') as usize,false,false),
++         "simon"|"lamps"|"align"|"targets"=>{
++            let i=["simon","lamps","align","targets"].iter().position(|&a|a==arg).unwrap();
++            r=Run::new(i,false,true);
++         }
++         "retry"=>if let Some(old)=&p.p3{r=Run::new(if old.all{0}else{old.sec},old.all,old.device_only)},
++         "next"|"device"=>{
++            if let Some(mut old)=p.p3.take(){
++                if old.tour||old.finish.is_some(){p.send_message("§eUse /p3 to begin.");}
++                else if arg=="device"||old.device_only||old.done&((1<<old.device())-1)==(1<<old.device())-1{
++                    if !old.solved(){old.begin_device(p);}
++                }else{
++                    let i=old.done.trailing_ones() as usize;
++                    let q=STATIONS[old.sec][i];
++                    let (at,yaw,pitch)=approach(q,old.sec,i);
++                    warp_at(p,at,yaw,pitch);old.repaint=true;
++                }
++                p.p3=Some(old);
++            }
++            return
++         }
++         _=>{p.send_message("§b/p3 §7full route • /p3 s1–s4 • /p3 next • /p3 retry");
++             p.send_message("§b/p3 §7simon, lamps, align, targets • /p3 device • /boss p1–p4");return}
++        }
++        if r.device_only{r.begin_device(p)}else{enter(p,r.sec);p.send_message("§eClick the command blocks and levers, then finish the device. /p3 next to warp.");}
++    }
++    p.p3=Some(r)
++}
++// Stand on the existing ledges, stairs and carpeted lever platforms.
++const LEDGES:[&[Pos];4]=[
++ &[(110,113,73),(110,119,79),(90,112,92),(90,122,101),(93,124,113),(105,124,113)],
++ &[(68,109,122),(59,120,124),(47,109,122),(39,109,140),(40,124,125),(26,124,127),(22,132,138)],
++ &[(-1,109,112),(0,119,93),(16,123,93),(0,109,77),(13,122,55),(1,122,55)],
++ &[(41,109,32),(44,121,30),(67,109,32),(72,115,47),(83,121,34),(85,128,46)]];
++fn approach((x,y,z):Pos,sec:usize,i:usize)->(Pos,f32,f32){
++    let at=LEDGES[sec][i];
++    let (dx,dz)=((x-at.0) as f32,(z-at.2) as f32);
++    let eye=if i>=level(sec){1.62-0.9375}else{1.62};
++    (at,(-dx).atan2(dz).to_degrees(),(at.1 as f32+eye-y as f32-0.5).atan2(dx.hypot(dz)).to_degrees())
++}
++
++fn launch_speed(timed:bool)->f64{
++    if timed {3.15} else {2.05}
++}
++
++// Keep delayed item recoil from replacing a fresh lava launch.
++pub fn launching(p:&Player)->bool{
++    p.p3.is_some() && p.lava_bounce_last_tick!=0 &&
++        p.world_mut().tick_count.saturating_sub(p.lava_bounce_last_tick)<5
++}
++
++fn bounce(p:&mut Player)->Option<f64>{
++    let t=p.world_mut().tick_count;
++    let a=p.position;
++    let b=p.last_position;
++    if !p.lava_bounce_enabled || a.y>b.y+0.01 ||
++       (p.lava_bounce_last_tick!=0 && t.saturating_sub(p.lava_bounce_last_tick)<8){return None}
++    // Trace falling feet across one-block-deep pools, including fast falls.
++    let drop=(b.y-a.y).clamp(0.,6.);
++    let steps=(drop*4.).ceil() as i32;
++    let mut surface=None;
++    for n in 0..=steps {
++        let f=n as f64/steps.max(1) as f64;
++        let y=(a.y+drop*(1.-f)-0.06).floor() as i32;
++        let x=(a.x+(b.x-a.x).clamp(-1.,1.)*(1.-f)).floor() as i32;
++        let z=(a.z+(b.z-a.z).clamp(-1.,1.)*(1.-f)).floor() as i32;
++        if matches!(p.world_mut().get_block_at(x,y,z),Blocks::Lava{..}|Blocks::FlowingLava{..}){
++            surface=Some((y+1) as f64);
++            break
++        }
++    }
++    let top=surface?;
++    let (dx,dz)=(a.x-b.x,a.z-b.z);
++    let speed=dx.hypot(dz);
++    let timed=[p.chest_boost_tick,p.bonzo_last_shot_tick,p.jerry_last_shot_tick]
++        .into_iter().any(|shot|shot!=0 && t.saturating_sub(shot)<=6);
++    let vy=launch_speed(timed);
++    let scale=if speed>1.6 {0.}else{0.95};
++    // Lift submerged feet out of liquid drag before sending the impulse.
++    if a.y<top && (top as i32..=top as i32+1).all(|y|
++        p.world_mut().get_block_at(a.x.floor() as i32,y,a.z.floor() as i32)==Blocks::Air){
++        p.server_teleport(DVec3::new(a.x,top,a.z),p.yaw,p.pitch,0);
++    }
++    p.write_packet(&crate::net::protocol::play::clientbound::EntityVelocity{
++        entity_id:p.entity_id,velocity_x:dx*scale,velocity_y:vy,velocity_z:dz*scale
++    });
++    p.lava_bounce_last_tick=t;
++    p.chest_boost_tick=0;
++    Some(vy)
++}
++// Device previews may cover ordinary blocks. Protect both the face and its backing.
++pub(crate) fn essential(b:BlockPos)->bool {
++    let q @ (x,y,z)=point(b);
++    STATIONS.iter().any(|row|row.contains(&q)) ||
++    START.iter().chain(TOUR.iter()).chain(DEVICE.iter()).chain(LEDGES.iter().copied().flatten())
++        .any(|&(a,h,c)| x==a && z==c && (y==h-1 || y==h-2)) ||
++    matches!((x,y,z),
++        (110..=111,120..=123,91..=95) | (58..=62,133..=135,142..=143) |
++        (-3,120..=124,75..=79) | (63..=65,126..=130,50))
++}
++
++pub fn click(p:&mut Player,b:BlockPos)->bool{
++    let Some(mut r)=p.p3.take() else{return false};
++    let used=r.press(p,point(b));p.p3=Some(r);used
++}
++pub fn shot(p:&mut Player,b:BlockPos){
++    let Some(mut r)=p.p3.take() else{return};
++    if !r.tour && r.sec==3 && !r.solved() && r.shots<9 && target(r.seq[r.shots])==point(b) && r.last!=Some(p.ticks_existed){
++        r.clock(p.ticks_existed);r.last=Some(p.ticks_existed);r.shots+=1;r.draw(p);
++        if r.shots==9 {r.mark(p,r.device());}
++    }
++    p.p3=Some(r);
++}
++pub fn complete(p:&mut Player){
++    if let Some(mut r)=p.p3.take(){if let Some(i)=r.active.take(){r.mark(p,i)}p.p3=Some(r)}
++}
++pub fn tick(p:&mut Player){
++    if p.p3.is_some(){bounce(p);}
++    let Some(mut r)=p.p3.take() else{return};
++    let t=p.ticks_existed;
++    if !r.tour {
++        if !p.pending_chunk_sync.is_empty(){r.repaint=true;}
++        else if r.repaint{r.draw(p);r.repaint=false;}
++        if let Some(start)=r.show{
++            if t>=start{
++                let dt=(t-start) as usize;
++                if dt>=8*r.round {r.show=None;}
++                else if dt%8==0 || dt%8==5 {paint(p,light(r.seq[dt/8]),if dt%8==0{169<<4}else{49<<4});}
++            }
++        }
++        if p.position.y<100.0 && r.finish.is_none(){
++            if r.device_only{r.begin_device(p)}else{enter(p,r.sec);}
++        }
++    }
++    if t%5==0{
++        let elapsed=r.start.map_or(0,|s|r.finish.unwrap_or(t)-s);
++        p.send_action_bar(&format!("§6P3 §fS{} §a{}/{}  §b{:.2}s  §e{}",r.sec+1,r.done.count_ones(),if r.device_only{1}else{r.device()+1},elapsed as f32/20.,r.hint()));
++    }
++    p.p3=Some(r);
++}
++
++#[cfg(test)]
++mod tests{
++ use super::*;
++ use crate::{dungeon::{dungeon::Dungeon,room::room_data::RoomData},server::player::player::GameProfile,net::internal_packets::MainThreadMessage};
++ fn tap(p:&mut Player,q:Pos){p.ticks_existed+=2;assert!(click(p,BlockPos::new(q.0,q.1,q.2)));}
++ #[test]
++ fn arena_route_and_devices(){
++   let (tx,_rx)=tokio::sync::mpsc::unbounded_channel();
++   let room=RoomData::from_raw_json(include_str!("../../room_data/rooms/146,bossroom,-8,-8.json"));
++   let mut s=Server::initialize_with_dungeon(tx,Dungeon::from_layout(vec![],vec![]).unwrap(),Default::default(),Default::default());
++   s.room_data_storage.insert(0,room);s.world.server=&mut s;s.dungeon.server=&mut s;
++   load(&mut s).unwrap();
++   for q in START.into_iter().chain(DEVICE).chain(TOUR).chain(LEDGES.into_iter().flatten().copied()){
++     assert!(matches!(s.world.get_block_at(q.0,q.1-1,q.2).get_block_state_id()>>4,1|5|35|98|109|155|156|159|171),"unsupported {:?}",q);
++     for y in q.1..=q.1+1 {assert_eq!(s.world.get_block_at(q.0,y,q.2),Blocks::Air,"{:?}",q);}
++   }
++   for (k,arr) in STATIONS.iter().enumerate(){
++    for (i,&(x,y,z)) in arr.iter().enumerate(){
++     assert_eq!(s.world.get_block_at(x,y,z).get_block_state_id()>>4,if i<level(k){137}else{69});
++    }
++   }
++   for i in 0..9{
++     let (x,y,z)=target(i);
++     assert!(!crate::server::block::block_collision::is_block_passable(s.world.get_block_at(x,y,z)),"no target {i}");
++   }
++   s.process_event(MainThreadMessage::NewPlayer{client_id:1,profile:GameProfile{uuid:uuid::Uuid::nil(),username:"Tester".into(),properties:Default::default()}}).unwrap();
++   s.dungeon.tick().unwrap();s.world.tick().unwrap();
++   let mut p=s.world.players.remove(&1).unwrap();
++   let queued = p.pending_chunk_sync.len();
++   assert!(queued > 8);
++   warp(&mut p, START[2], ENTRY_YAW[2]);
++   assert_eq!(p.pending_chunk_sync.len(), queued);
++   assert_eq!(p.pending_chunk_sync[0], (START[2].0 >> 4, START[2].2 >> 4));
++   crate::server::server::drain_pending_chunk_sync(&mut p);
++   assert_eq!(p.pending_chunk_sync.len(), queued - 8);
++   crate::server::server::flush_all_pending_chunk_sync(&mut p);
++   paint(&mut p, STATIONS[0][0], 133<<4);
++   assert!(!p.p3_preview.is_empty());
++   enter(&mut p, 0);
++   assert!(p.p3_preview.is_empty());
++   assert!(p.pending_chunk_sync.is_empty());
++   assert!(essential(BlockPos::new(63,126,50)));
++   assert!(essential(BlockPos::new(111,120,92)));
++   assert!(essential(BlockPos::new(60,134,143)));
++   assert!(essential(BlockPos::new(-3,124,79)));
++   {
++      use crate::net::{packets::packet::ProcessPacket,protocol::play::serverbound::{PlayerDigging,PlayerDiggingAction}};
++      p.held_slot=2;
++      let mut dig=|pos:BlockPos| {
++          PlayerDigging{action:PlayerDiggingAction::StartDestroyBlock,position:pos,direction:1}.process_with_player(&mut p);
++      };
++
++      let floor=BlockPos::new(100,118,72);
++      dig(floor);
++      assert_ne!(s.world.get_block_at(100,118,72),Blocks::Air);
++      dig(BlockPos::new(99,118,72));
++      assert_eq!(s.world.get_block_at(99,118,72),Blocks::Air);
++      s.world.tick_count+=199;
++      s.world.tick().unwrap();
++      assert_eq!(s.world.get_block_at(99,118,72).get_block_state_id()>>4,155);
++   }
++   assert!(p.p3.is_some());
++   for (i,want) in [2.05,2.05,3.15,3.15,3.15].into_iter().enumerate(){
++      s.world.tick_count+=12;
++      p.last_position=DVec3::new(95.5,109.,70.5);
++      p.position=DVec3::new(if i==1{95.8}else{95.5},105.9,70.5);
++      match i {
++         2=>p.chest_boost_tick=s.world.tick_count-6,
++         3=>p.bonzo_last_shot_tick=s.world.tick_count-1,
++         4=>p.jerry_last_shot_tick=s.world.tick_count,
++         _=>()
++      }
++      assert_eq!(bounce(&mut p),Some(want));
++      assert_eq!(p.position.y,107.);
++      assert!(launching(&p));
++      assert_eq!(bounce(&mut p),None);
++   }
++   s.world.tick_count+=12;
++   p.position=vec(START[0]);p.last_position=p.position;
++   assert_eq!(bounce(&mut p),None);
++   for sec in 0..4 {
++     assert_eq!(p.p3.as_ref().unwrap().sec,sec);
++     for (i,&q) in STATIONS[sec].iter().enumerate(){
++       p.packet_buffer=crate::net::packets::packet_buffer::PacketBuffer::new();
++       command(&mut p,"p3","next");
++       assert!(p.position.distance_to(&vec(q))<4.5,"unreachable {:?}",q);
++       tap(&mut p,q);
++       if i<level(sec){
++         use crate::net::protocol::play::serverbound::{ClickMode,ClickWindow};
++         for _ in 0..60{
++           let Some(term)=p.current_terminal.as_ref() else { break; };
++           let slot=match term.typ {
++             TerminalType::Order=>term.solution[&0],
++             TerminalType::Rubix=>*term.solution.iter().find(|(_,v)|**v!=0).unwrap().0,
++             _=>*term.solution.iter().find(|(_,v)|**v==0).unwrap().0,
++           };
++           let packet=ClickWindow{slot_id:slot as i16,window_id:p.window_id,used_button:0,action_number:1,mode:ClickMode::NormalClick,clicked_item:None};
++           p.current_ui.clone().handle_click_window(&packet,&mut p);
++         }
++         assert!(p.current_terminal.is_none());
++         assert_ne!(p.p3.as_ref().unwrap().done&(1<<i),0);
++       }
++     }
++     command(&mut p,"p3","device");
++     crate::server::server::flush_all_pending_chunk_sync(&mut p);
++     tick(&mut p);
++     let before=p.position;
++     match sec{
++       0=>{
++         tap(&mut p,(110,121,91));
++         let seq=p.p3.as_ref().unwrap().seq;
++         for round in 1..=5{
++           for _ in 0..(8*round+7){p.ticks_existed+=1;tick(&mut p);}
++           for &i in &seq[..round]{tap(&mut p,light(i));}
++         }
++       }
++       1=>for (i,v) in p.p3.as_ref().unwrap().lamps.into_iter().enumerate(){tap(&mut p,(58+i as i32,133+v as i32,142));},
++       2=>for (i,v) in p.p3.as_ref().unwrap().rows.into_iter().enumerate(){for _ in v..5{tap(&mut p,(-3,120+i as i32,76));}},
++       _=>for &i in &p.p3.as_ref().unwrap().seq.clone()[..9]{
++          let (x,y,z)=target(i);p.ticks_existed+=5;shot(&mut p,BlockPos::new(x,y,z));
++       }
++     }
++     assert_eq!(p.position,before,"unexpected automatic warp after S{}",sec+1);
++   }
++   assert!(p.p3.as_ref().unwrap().finish.is_some());
++   command(&mut p,"p3","retry");assert_eq!(p.p3.as_ref().unwrap().sec,0);
++   command(&mut p,"boss","p4");assert!(p.p3.as_ref().unwrap().tour);
++   for i in 0..4 {
++      command(&mut p,"p3",&format!("s{}",i+1));
++      assert_eq!(p.position,vec(START[i]));
++      assert_eq!(p.yaw,ENTRY_YAW[i]);
++      let (x,y,z)=START[i];
++      for d in 1..=6{
++         let (dx,dz)=[(0,1),(-1,0),(0,-1),(1,0)][i];
++         assert_eq!(s.world.get_block_at(x+d*dx,y+1,z+d*dz),Blocks::Air);
++      }
++   }
++ }
++}
+diff --git a/src/dungeon/practice.rs b/src/dungeon/practice.rs
+index 7d010af..bee5745 100644
+--- a/src/dungeon/practice.rs
++++ b/src/dungeon/practice.rs
+@@ -255,2 +255,3 @@ fn apply_practice_dungeon(server: &mut Server, mut new_dungeon: Dungeon) -> anyh
+     server.tasks.clear();
++    server.world.mined_blocks.clear();
+ 
+@@ -308,12 +309,2 @@ fn teleport_player(player: &mut crate::server::player::player::Player, pos: DVec
+ 
+-    // `server_teleport` leaves `last_position` alone (see its own doc comment), so the normal
+-    // per-tick "you moved, resync newly-visible chunks" diff already fires correctly for this
+-    // jump on its own - that covers any chunk the client has genuinely never been told about.
+-    // `flush_all_pending_chunk_sync` below is for a separate, narrower race: chunks that WERE
+-    // already queued as part of the original join snapshot (see `server::sync_player_view`'s
+-    // staggering) but might not have finished sending yet if `/practice` fires soon enough after
+-    // joining - that queue is independent of the per-tick diff mechanism, so it needs its own
+-    // explicit flush. See `server::flush_all_pending_chunk_sync`'s doc comment for the full story
+-    // (this is what was silently breaking Odin's one-shot room-identification for
+-    // `/practice`-teleported rooms, Blaze most of all).
+     player.server_teleport(pos, yaw, pitch, 0);
+diff --git a/src/main.rs b/src/main.rs
+index d9c9921..05a6bfd 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -7,3 +7,3 @@ mod utils;
+ 
+-use crate::dungeon::door::DoorType::{self, WITHER};
++use crate::dungeon::door::DoorType;
+ use crate::dungeon::dungeon::Dungeon;
+@@ -11,3 +11,3 @@ use crate::dungeon::dungeon_state::DungeonState;
+ use crate::dungeon::room::room_data::{RoomData, RoomType};
+-use crate::dungeon::room::tic_tac_toe::CellState::X;
++
+ // use crate::dungeon::room::room::Room;
+@@ -16,3 +16,3 @@ use crate::net::packets::packet_buffer::PacketBuffer;
+ use crate::net::protocol::play::clientbound;
+-use crate::net::protocol::play::clientbound::{AddEffect, PlayerListItem, Teams};
++use crate::net::protocol::play::clientbound::{AddEffect, PlayerListItem};
+ use crate::net::protocol::play::serverbound::EntityInteractionType;
+@@ -20,4 +20,2 @@ use crate::net::run_network::run_network_thread;
+ use crate::net::var_int::VarInt;
+-use crate::server::block::block_collision::get_block_aabb;
+-use crate::server::block::block_parameter::Axis::Z;
+ use crate::server::block::block_position::BlockPos;
+@@ -25,6 +23,2 @@ use crate::server::block::blocks::Blocks;
+ use crate::server::block::rotatable::Rotatable;
+-use crate::server::chunk::chunk::Chunk;
+-use crate::server::chunk::chunk_grid::ChunkDiff;
+-use crate::server::entity::dungeon_mobs::mob_type;
+-use crate::server::entity::dungeon_mobs::mob_type::DungeonMobType::ZombieLord;
+ use crate::server::entity::entity::{Entity, EntityImpl, NoEntityImpl};
+@@ -32,3 +26,2 @@ use crate::server::entity::entity_metadata::{EntityMetadata, EntityVariant};
+ use crate::server::entity::spawn_equipped::spawn_following_nametag;
+-// use crate::server::lava_boost::apply_lava_boost;
+ use crate::server::player::container_ui::UI;
+@@ -36,3 +29,3 @@ use crate::server::player::player::{Player, GameProfile, GameProfileProperty};
+ use crate::server::utils::player_list::player_profile::{PlayerData, GameType};
+-use crate::server::player::scoreboard::{ScoreboardLines, CREATE_TEAM, ADD_PLAYER};
++use crate::server::player::scoreboard::{ScoreboardLines};
+ use crate::server::server::Server;
+@@ -40,5 +33,3 @@ use crate::server::utils::chat_component::chat_component_text::ChatComponentText
+ use crate::server::utils::color::MCColors;
+-use crate::server::utils::dvec3::{self, DVec3};
+-use crate::server::utils::sized_string::SizedString;
+-use crate::server::world::{self, VIEW_DISTANCE, World};
++use crate::server::utils::dvec3::DVec3;
+ use crate::utils::hasher::deterministic_hasher::DeterministicHashMap;
+@@ -47,3 +38,2 @@ use anyhow::Result;
+ use chrono::Local;
+-use chrono::format::Pad::Zero;
+ use include_dir::include_dir;
+@@ -69,9 +59,2 @@
+-/// Fixed, deterministic UUID reused for the Mort NPC across every dungeon (both at boot and
+-/// every `dungeon_switch::switch_dungeon` rebuild). Because it never changes, a client that
+-/// already has a tab-list entry/hidden-nameplate team for this UUID from a *previous* Mort
+-/// must have both explicitly removed before a new Mort spawns - see
+-/// `dungeon_switch::remove_stale_mort_client_state` - or the client sees a duplicate
+-/// `ADD_PLAYER`/`CREATE_TEAM` for already-existing state, which can corrupt its packet
+-/// handling for everything else in the same burst (this was the "everything entity-related
+-/// breaks after a dungeon switch" bug).
++/// Stable profile across dungeon switches. The hidden team lives for the connection.
+ pub const MORT_UUID_STR: &str = "550e8400-e29b-41d4-a716-446655440000";
+@@ -81,7 +64,9 @@ pub const MORT_UUID_STR: &str = "550e8400-e29b-41d4-a716-446655440000";
+ /// rebuilds the dungeon from scratch.
+-pub struct MortImpl {
+-    /// `Entity::ticks_existed` of the last interaction we acted on, so a single
+-    /// right-click that arrives as two `UseEntity` packets (InteractAt + Interact)
+-    /// only opens the menu once. `u32::MAX` = "never interacted yet".
+-    last_interact_tick: u32,
++pub struct MortImpl;
++
++// InteractAt, Interact and Swing can all belong to a single physical click.
++fn open_mort(player: &mut Player) {
++    if player.last_mort_tick.map_or(false, |t| player.ticks_existed.wrapping_sub(t) < 4) { return; }
++    player.last_mort_tick = Some(player.ticks_existed);
++    player.open_ui(UI::MortReadyUpMenu);
+ }
+@@ -116,27 +101,2 @@ impl EntityImpl for MortImpl {
+ 
+-            // First create the hidden team to prevent vanilla nameplate from showing
+-            buffer.write_packet(&Teams {
+-                name: SizedString::truncated("npc_hide"),
+-                display_name: SizedString::truncated("npc_hide"),
+-                prefix: SizedString::truncated(""),
+-                suffix: SizedString::truncated(""),
+-                name_tag_visibility: SizedString::truncated("never"),
+-                color: 0,
+-                players: vec![],
+-                action: CREATE_TEAM,
+-                friendly_flags: 0,
+-            });
+-
+-            // Then add Mort to the hidden team
+-            buffer.write_packet(&Teams {
+-                name: SizedString::truncated("npc_hide"),
+-                display_name: SizedString::truncated("npc_hide"),
+-                prefix: SizedString::truncated(""),
+-                suffix: SizedString::truncated(""),
+-                name_tag_visibility: SizedString::truncated("never"),
+-                color: 0,
+-                players: vec![SizedString::truncated("Mort")],
+-                action: ADD_PLAYER,
+-                friendly_flags: 0,
+-            });
+         }
+@@ -144,3 +104,3 @@ impl EntityImpl for MortImpl {
+ 
+-    fn tick(&mut self, entity: &mut Entity, _: &mut PacketBuffer) {
++    fn tick(&mut self, entity: &mut Entity, buffer: &mut PacketBuffer) {
+         // Same "personal space" facing reaction dungeon mobs get while idle (see
+@@ -158,24 +118,15 @@ impl EntityImpl for MortImpl {
+         if let Some(player_pos) = nearest_player_pos {
+-            crate::server::entity::dungeon_mobs::ai::movement::face_toward(entity, player_pos);
++            use crate::server::entity::dungeon_mobs::ai::movement::yaw_towards;
++            let yaw = yaw_towards(player_pos.x - mort_pos.x, player_pos.z - mort_pos.z);
++            let angle = |v: f32| (v * 256.0 / 360.0) as i32 as i8;
++            if angle(entity.yaw) != angle(yaw) {
++                entity.yaw = yaw;
++                buffer.write_packet(&clientbound::EntityYawRotate {
++                    entity_id: VarInt(entity.id), yaw: angle(yaw),
++                });
++            }
+         }
+     }
+-    fn interact(&mut self, entity: &mut Entity, player: &mut Player, action: &EntityInteractionType) -> bool {
+-        // Right-clicking an entity is how you talk to Mort on Hypixel. In the 1.8
+-        // protocol a right-click on an entity is delivered as `InteractAt` (type 2,
+-        // carries the hit vector) - NOT `Interact` (type 0) - so the old code, which
+-        // returned early on `InteractAt` and only opened on `Interact`, never fired on
+-        // an actual right-click. Left-click (`Attack`) is not a valid way to open Mort,
+-        // so it's ignored here rather than used as a stand-in.
+-        if *action == EntityInteractionType::Attack {
+-            return false;
+-        }
+-        // Some clients send both `InteractAt` and `Interact` for one right-click;
+-        // debounce on the tick so a single click opens the menu only once. Still report
+-        // `true` on the debounced duplicate - it's the same click as the one that opened
+-        // the menu, so the held item shouldn't also fire for it.
+-        if entity.ticks_existed == self.last_interact_tick {
+-            return true;
+-        }
+-        self.last_interact_tick = entity.ticks_existed;
+-        player.open_ui(UI::MortReadyUpMenu);
++    fn interact(&mut self, _: &mut Entity, player: &mut Player, _: &EntityInteractionType) -> bool {
++        open_mort(player);
+         true
+@@ -247,3 +198,3 @@ pub fn populate_dungeon_world(server: &mut Server) -> anyhow::Result<()> {
+                 EntityMetadata::new(EntityVariant::Player),
+-                MortImpl { last_interact_tick: u32::MAX },
++                MortImpl,
+                 Some(mort_uuid),
+@@ -458,2 +409,3 @@ pub fn populate_dungeon_world(server: &mut Server) -> anyhow::Result<()> {
+ async fn main() -> Result<()> {
++    crate::net::protocol::login::serverbound::load_skin();
+     let (network_tx, network_rx) = unbounded_channel::<NetworkThreadMessage>();
+@@ -580,3 +532,6 @@ async fn main() -> Result<()> {
+ 
+-    let dungeon = if practice_mode {
++    let p3_mode = matches!(args.get(1).map(String::as_str), Some("p3" | "--p3"));
++    let dungeon = if p3_mode {
++        Dungeon::from_layout(Vec::new(),Vec::new())?
++    } else if practice_mode {
+         println!("Launching in PRACTICE mode - use /practice <room> <door> in-game to load a room.");
+@@ -623,87 +578,10 @@ async fn main() -> Result<()> {
+ 
+-    // Load the bossroom at fixed coordinates first
+-    // {
+-    //     // Load the bossroom JSON data
+-    //     let bossroom_json = include_str!("room_data/146,bossroom,-8,-8.json");
+-    //     let bossroom_data = RoomData::from_raw_json(bossroom_json);
+-    //     
+-    //     // Extract dimensions before using bossroom_data
+-    //     let bossroom_width = bossroom_data.width;
+-    //     let bossroom_length = bossroom_data.length;
+-    //     let bossroom_height = bossroom_data.height;
+-    //     
+-    //     // Store boss room dimensions in dungeon for detection
+-    //     server.dungeon.boss_room_width = bossroom_width;
+-    //     server.dungeon.boss_room_length = bossroom_length;
+-    //     server.dungeon.boss_room_height = bossroom_height;
+-    //     
+-    //     // Create a single segment for the bossroom at the specified coordinates
+-    //     let bossroom_segments = vec![crate::dungeon::room::room::RoomSegment {
+-    //         x: 0, // This will be overridden by our custom positioning
+-    //         z: 0, // This will be overridden by our custom positioning
+-    //         neighbours: [None; 4],
+-    //     }];
+-    //     
+-    //     // Create the bossroom with North rotation (no rotation)
+-    //     let bossroom = Room::new(
+-    //         bossroom_segments,
+-    //         &[], // empty doors array
+-    //         bossroom_data,
+-    //     );
+-    //     
+-    //     // Override the corner position to spawn at -8, 254, -8
+-    //     // We need to manually load the bossroom since it's not part of the regular dungeon grid
+-    //     let corner = BlockPos { x: -8, y: 254, z: -8 };
+-    //     
+-    //     // Update the dungeon's boss room corner to match the actual loaded position
+-    //     server.dungeon.boss_room_corner = corner;
+-    //     
+-    //     // Manually load the bossroom blocks at the specified position
+-    //     for (i, block) in bossroom.room_data.block_data.iter().enumerate() {
+-    //         if *block == Blocks::Air {
+-    //             continue;
+-    //         }
+-    //         
+-    //         let block = block.clone();
+-    //         // No rotation needed since we're placing it directly
+-    //         
+-    //         let ind = i as i32;
+-    //         let x = ind % bossroom.room_data.width;
+-    //         let z = (ind / bossroom.room_data.width) % bossroom.room_data.length;
+-    //         let y = bossroom.room_data.bottom + ind / (bossroom.room_data.width * bossroom.room_data.length);
+-    //         
+-    //         // Place the block at the world position
+-    //         server.world.set_block_at(block, corner.x + x, y, corner.z + z);
+-    //     }
+-    //     
+-    //     println!("Bossroom loaded at coordinates: x={}, y={}, z={} with dimensions: {}x{}x{}", 
+-    //         corner.x, corner.y, corner.z, 
+-    //         server.dungeon.boss_room_width, 
+-    //         server.dungeon.boss_room_length, 
+-    //         server.dungeon.boss_room_height);
+-    //     
+-    //     // Bossroom chunks will be sent to players individually when they get near it
+-    //     // No need to send to all players immediately - this saves bandwidth and memory
+-    //     let bossroom_chunk_x_min = corner.x >> 4;
+-    //     let bossroom_chunk_z_min = corner.z >> 4;
+-    //     let bossroom_chunk_x_max = (corner.x + bossroom.room_data.width) >> 4;
+-    //     let bossroom_chunk_z_max = (corner.z + bossroom.room_data.length) >> 4;
+-    //     
+-    //     let total_chunks = (bossroom_chunk_x_max - bossroom_chunk_x_min + 1) * (bossroom_chunk_z_max - bossroom_chunk_z_min + 1);
+-    //     println!("Bossroom loaded with {} chunks ({}x{}), will be sent to players when they get near", 
+-    //         total_chunks, bossroom_chunk_x_max - bossroom_chunk_x_min + 1, bossroom_chunk_z_max - bossroom_chunk_z_min + 1);
+-    // }
+-
+-    populate_dungeon_world(&mut server)?;
+-
+-    // let zombie_spawn_pos = DVec3 {
+-    //     x: 25.0,
+-    //     y: 69.0,
+-    //     z: 25.0,
+-    // };
+-
+-    // let zombie = Entity::create_at(EntityType::Zombie, zombie_spawn_pos, server.world.new_entity_id());
+-    // let path = Pathfinder::find_path(&zombie, &BlockPos { x: 10, y: 69, z: 10 }, &server.world)?;
+-
+-    // server.world.entities.insert(zombie.entity_id, zombie);
++    if p3_mode {
++        crate::dungeon::p3::drill::load(&mut server)?;
++    } else {
++        populate_dungeon_world(&mut server)?;
++    }
++    // Initial terrain arrives via the join snapshot, not individual block edits.
++    server.world.chunk_grid.finish_tick();
++
+ 
+@@ -911,4 +789,2 @@ async fn main() -> Result<()> {
+ 
+-        // this needs to be changed to work with loaded chunks, tracking last sent data per player (maybe), etc.
+-        // also needs to actually be in a vanilla adjacent way.
+         for player in server.world.players.values_mut() {
+@@ -921,4 +797,4 @@ async fn main() -> Result<()> {
+ 
+-            // Send action bar every 5 ticks
+-            if player.ticks_existed % 5 == 0 {
++            if player.p3.is_some() { crate::dungeon::p3::drill::tick(player); }
++            else if player.ticks_existed % 5 == 0 {
+                 let stats = &player.dungeon_stats;
+@@ -992,81 +868,4 @@ async fn main() -> Result<()> {
+ 
+-            let chunk_x = (player.position.x.floor() as i32) >> 4;
+-            let chunk_z = (player.position.z.floor() as i32) >> 4;
+-            let last_chunk_x = (player.last_position.x.floor() as i32) >> 4;
+-            let last_chunk_z = (player.last_position.z.floor() as i32) >> 4;
+-
+-            let delta = (chunk_x - last_chunk_x, chunk_z - last_chunk_z);
+-
+-            if delta.0 != 0 || delta.1 != 0 {
+-                // Chunks newly in view are queued into the same staggered `pending_chunk_sync`
+-                // system `sync_player_view` uses for the join-time burst, instead of being sent
+-                // synchronously right here - see that field's doc comment for the full story.
+-                // This diff fires for any position/chunk jump, including a big one-tick teleport
+-                // (Etherwarp, a teleport pad, `/practice`, ...) - sending potentially dozens of
+-                // chunks' worth of real block/light data in one synchronous burst, in one tick,
+-                // is exactly what a "TPS dip right when I teleport" symptom looks like: it's real
+-                // server-wide work blocking that tick for every player, not just this one.
+-                // Unloading (`ChunkDiff::Old`) stays immediate - a blank chunk has no real block
+-                // data to encode (`section_count` is 0), so it's cheap regardless of how many
+-                // chunks fall out of view at once. `/practice`'s teleport doesn't rely on this
+-                // staggering at all for its own destination - it calls
+-                // `dungeon_switch::resync_chunk_range` directly for a guaranteed-synchronous,
+-                // guaranteed-complete view (Odin's one-shot room scan needs real data the instant
+-                // it looks, not up to a second later), independent of this general path.
+-                let mut newly_visible: Vec<(i32, i32)> = Vec::new();
+-                server.world.chunk_grid.for_each_diff(
+-                    (chunk_x, chunk_z),
+-                    (last_chunk_x, last_chunk_z),
+-                    VIEW_DISTANCE as i32,
+-                    |x, z, diff| match diff {
+-                        ChunkDiff::New => {
+-                            newly_visible.push((x, z));
+-                        }
+-                        ChunkDiff::Old => {
+-                            // Entities are only ever (re)announced to a client via the
+-                            // ChunkDiff::New branch above, piggybacking on "this chunk is now
+-                            // in view" - there's no independent per-entity tracking. So a
+-                            // client that already knows about an entity here MUST be told to
+-                            // forget it before the chunk unloads, or the client's own
+-                            // spawn-once entity model means the *next* ChunkDiff::New for this
+-                            // chunk (re-sending SpawnMob/SpawnPlayer for the same still-alive
+-                            // entity ID) gets silently ignored as a duplicate - permanently
+-                            // invisible from then on, even though it's still alive server-side.
+-                            // This is a per-player packet only; the chunk's own `entities` list
+-                            // (shared, server-side bookkeeping of what's actually there) is
+-                            // untouched, since other players may still have this chunk in view.
+-                            if let Some(chunk) = player.world_mut().chunk_grid.get_chunk(x, z) {
+-                                if !chunk.entities.is_empty() {
+-                                    player.write_packet(&clientbound::DestroyEntites {
+-                                        entities: chunk.entities.iter().map(|id| VarInt(*id)).collect(),
+-                                    });
+-                                }
+-                            }
+-                            let chunk_data = Chunk::new().get_chunk_data(x, z, true);
+-                            player.write_packet(&chunk_data)
+-                        }
+-                    },
+-                );
+-
+-                // Nearest-first, same convention `sync_player_view` uses - the chunk right next
+-                // to where the player now is matters more than the far edge of the new view.
+-                newly_visible.sort_by_key(|&(x, z)| (x - chunk_x).abs().max((z - chunk_z).abs()));
+-                player.pending_chunk_sync.extend(newly_visible);
+-            }
+-
+-            {
+-                let view_distance = VIEW_DISTANCE as i32;
+-                let min_x = chunk_x - view_distance;
+-                let min_z = chunk_z - view_distance;
+-                let max_x = chunk_x + view_distance;
+-                let max_z = chunk_z + view_distance;
+-
+-                for x in min_x..=max_x {
+-                    for z in min_z..=max_z {
+-                        if let Some(chunk) = player.world_mut().chunk_grid.get_chunk(x, z) {
+-                            player.packet_buffer.copy_from(&chunk.packet_buffer);
+-                        }
+-                    }
+-                }
+-            }
++            // Every player retains this small instance. Only send actual changes.
++            server.world.chunk_grid.copy_updates(&mut player.packet_buffer);
+ 
+@@ -1120,4 +919,4 @@ async fn main() -> Result<()> {
+                         player.write_packet(&DisplayScoreboard {
+-                            position: -1, // -1 means hide the scoreboard
+-                            score_name: "SBScoreboard".into(),
++                            position: 1, // clear the sidebar using an empty objective
++                            score_name: "".into(),
+                         });
+@@ -1144,4 +943,4 @@ async fn main() -> Result<()> {
+                 player.write_packet(&DisplayScoreboard {
+-                    position: -1, // -1 means hide the scoreboard
+-                    score_name: "SBScoreboard".into(),
++                    position: 1, // clear sidebar
++                    score_name: "".into(),
+                 });
+@@ -1331,5 +1130,3 @@ async fn main() -> Result<()> {
+         }
+-        for chunk in &mut server.world.chunk_grid.chunks {
+-            chunk.packet_buffer = PacketBuffer::new();
+-        }
++        server.world.chunk_grid.finish_tick();
+         // println!("time elapsed {:?}", start.elapsed());
+diff --git a/src/server/chunk/chunk_grid.rs b/src/server/chunk/chunk_grid.rs
+index 067e623..55e6326 100644
+--- a/src/server/chunk/chunk_grid.rs
++++ b/src/server/chunk/chunk_grid.rs
+@@ -4,3 +4,3 @@ use crate::server::block::blocks::Blocks;
+ use crate::server::chunk::chunk::Chunk;
+-use std::cmp::{max, min};
++use crate::net::packets::packet_buffer::PacketBuffer;
+ 
+@@ -10,3 +10,5 @@ use std::cmp::{max, min};
+ pub struct ChunkGrid {
+-    pub chunks: Vec<Chunk>,
++    chunks: Vec<Chunk>,
++    touched: Vec<usize>,
++    queued: Vec<bool>,
+     pub size: usize,
+@@ -17,7 +19,2 @@ pub struct ChunkGrid {
+ 
+-pub enum ChunkDiff {
+-    New,
+-    Old,
+-}
+-
+ impl ChunkGrid {
+@@ -32,2 +29,4 @@ impl ChunkGrid {
+             size,
++            touched: Vec::new(),
++            queued: vec![false; size * size],
+             index_offset_x: offset_x,
+@@ -104,71 +103,34 @@ impl ChunkGrid {
+         }
+-        self.chunks.get_mut(z as usize * self.size + x as usize)
++        Some(self.touch(z as usize * self.size + x as usize))
+     }
+-    
+-    pub fn for_each_in_view<F>(
+-        &mut self,
+-        chunk_x: i32,
+-        chunk_z: i32,
+-        view_distance: i32,
+-        mut callback: F,
+-    ) where
+-        F: FnMut(&mut Chunk, i32, i32)
+-    {
+-        let min_x = max(chunk_x - view_distance + self.index_offset_x as i32, 0);
+-        let min_z = max(chunk_z - view_distance + self.index_offset_z as i32, 0);
+-        let max_x = min(chunk_x + view_distance + self.index_offset_x as i32, self.size as i32);
+-        let max_z = min(chunk_z + view_distance + self.index_offset_z as i32, self.size as i32);
+-        
+-        for x in min_x..max_x {
+-            for z in min_z..max_z {
+-                if let Some(chunk) = self.chunks.get_mut(z as usize * self.size + x as usize) {
+-                    callback(chunk, x - self.index_offset_x as i32, z - self.index_offset_z as i32)
+-                }
+-            }
++
++    // Register all mutable access, including writes through entity and view callbacks.
++    fn touch(&mut self, index: usize) -> &mut Chunk {
++        if !self.queued[index] {
++            self.queued[index] = true;
++            self.touched.push(index);
+         }
++        &mut self.chunks[index]
+     }
+ 
+-    pub fn for_each_diff<F>(
+-        &mut self,
+-        new: (i32, i32),
+-        old: (i32, i32),
+-        view_distance: i32,
+-        mut callback: F,
+-    ) where
+-        F: FnMut(i32, i32, ChunkDiff),
+-    {
+-        let (nx, nz) = (new.0 + self.index_offset_x as i32, new.1 + self.index_offset_z as i32);
+-        let min_x = max(nx - view_distance, 0);
+-        let min_z = max(nz - view_distance, 0);
+-        let max_x = min(nx + view_distance, self.size as i32);
+-        let max_z = min(nz + view_distance, self.size as i32);
+-
+-        let (ox, oz) = (old.0 + self.index_offset_x as i32, old.1 + self.index_offset_z as i32);
+-        let old_min_x = max(ox - view_distance, 0);
+-        let old_min_z = max(oz - view_distance, 0);
+-        let old_max_x = min(ox + view_distance, self.size as i32);
+-        let old_max_z = min(oz + view_distance, self.size as i32);
+-
+-        // it would be more optimal to loop over chunks that are only different
+-        for x in min_x..=max_x {
+-            for z in min_z..=max_z {
+-                let in_old_range =
+-                    x >= old_min_x && x <= old_max_x &&
+-                    z >= old_min_z && z <= old_max_z;
+-
+-                if !in_old_range {
+-                    callback(x - self.index_offset_x as i32, z - self.index_offset_z as i32, ChunkDiff::New);
+-                }
++    /// Called once after every player has received the tick's packets.
++    pub fn finish_tick(&mut self) {
++        for index in self.touched.drain(..) {
++            self.queued[index] = false;
++            let bytes = &mut self.chunks[index].packet_buffer.buffer;
++            // Keep routine update buffers, release large one-off generation bursts.
++            if bytes.capacity() > 16 * 1024 {
++                *bytes = Vec::new();
++            } else {
++                bytes.clear();
+             }
+         }
++    }
+ 
+-        for x in old_min_x..=old_max_x {
+-            for z in old_min_z..=old_max_z {
+-                let in_new_range =
+-                    x >= min_x && x <= max_x &&
+-                    z >= min_z && z <= max_z;
+-
+-                if !in_new_range {
+-                    callback(x - self.index_offset_x as i32, z - self.index_offset_z as i32, ChunkDiff::Old);
+-                }
++    /// The grid tracks writes already, so idle ticks visit no chunks.
++    pub fn copy_updates(&self, out: &mut PacketBuffer) {
++        for &index in &self.touched {
++            let packets = &self.chunks[index].packet_buffer;
++            if !packets.buffer.is_empty() {
++                out.copy_from(packets);
+             }
+@@ -176,2 +138,48 @@ impl ChunkGrid {
+     }
+-}
+\ No newline at end of file
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn distant_updates_reach_each_player_once_and_stop_on_idle_ticks() {
++        let mut grid = ChunkGrid::new(16, 15, 15);
++        for x in [-13, -1] {
++            grid.get_chunk_mut(x, -1).unwrap().packet_buffer.buffer.push(7);
++            grid.get_chunk_mut(x, -1).unwrap().packet_buffer.buffer.push(8);
++        }
++        let mut first = PacketBuffer::new();
++        let mut second = PacketBuffer::new();
++        grid.copy_updates(&mut first);
++        grid.copy_updates(&mut second);
++        grid.finish_tick();
++        grid.copy_updates(&mut first);
++        assert_eq!(first.buffer, [7, 8, 7, 8]);
++        assert_eq!(second.buffer, first.buffer);
++    }
++
++    #[test]
++    fn only_touched_chunks_need_packet_cleanup() {
++        let mut grid = ChunkGrid::new(8, 4, 4);
++        grid.set_block_at(Blocks::Bedrock, -1, 70, -1);
++        grid.get_chunk_mut(-1, -1).unwrap().packet_buffer.buffer.push(1);
++        assert!(grid.get_chunk(2, 2).is_some());
++        assert_eq!(grid.touched.len(), 1);
++        for (x, z) in [(0, 0), (0, -1), (-1, 0)] {
++            grid.get_chunk_mut(x, z).unwrap().packet_buffer.buffer.push(2);
++        }
++        assert_eq!(grid.touched.len(), 4);
++        grid.get_chunk_mut(3, 3).unwrap().packet_buffer.buffer.resize(32768, 0);
++        assert_eq!(grid.touched.len(), 5);
++        grid.finish_tick();
++        assert!(grid.touched.is_empty());
++        assert!(grid.chunks.iter().all(|c| c.packet_buffer.buffer.is_empty()));
++        assert_eq!(grid.get_chunk(3, 3).unwrap().packet_buffer.buffer.capacity(), 0);
++        assert_eq!(grid.get_block_at(-1, 70, -1), Blocks::Bedrock);
++        grid.finish_tick();
++        grid.get_chunk_mut(-1, -1).unwrap().packet_buffer.buffer.push(3);
++        assert_eq!(grid.touched.len(), 1);
++        grid.finish_tick();
++        assert!(grid.get_chunk(-1, -1).unwrap().packet_buffer.buffer.is_empty());
++    }
++}
+diff --git a/src/server/dungeon_switch.rs b/src/server/dungeon_switch.rs
+index d5a57b1..96b9d8b 100644
+--- a/src/server/dungeon_switch.rs
++++ b/src/server/dungeon_switch.rs
+@@ -17,3 +17,3 @@ use crate::dungeon::dungeon::{Dungeon, DUNGEON_ORIGIN};
+ use crate::net::packets::packet_buffer::PacketBuffer;
+-use crate::net::protocol::play::clientbound::{CloseWindow, DestroyEntites, Maps, PlayerListItem, Teams};
++use crate::net::protocol::play::clientbound::{CloseWindow, DestroyEntites, Maps, PlayerListItem};
+ use crate::net::var_int::VarInt;
+@@ -25,3 +25,2 @@ use crate::server::player::dungeon_stats::DungeonPlayerStats;
+ use crate::server::player::player::{GameProfile, Player};
+-use crate::server::player::scoreboard::REMOVE_TEAM;
+ use crate::server::redstone::RedstoneSystem;
+@@ -29,3 +28,2 @@ use crate::server::server::Server;
+ use crate::server::utils::player_list::player_profile::{GameType, PlayerData};
+-use crate::server::utils::sized_string::SizedString;
+ use crate::server::world::{write_entity_spawn, World};
+@@ -35,12 +33,3 @@ use std::collections::HashMap;
+ 
+-/// Removes the client's tab-list entry and hidden-nameplate ("npc_hide") team for the
+-/// *previous* Mort before the new one spawns.
+-///
+-/// Mort reuses the exact same UUID and team name in every dungeon (`crate::MORT_UUID_STR`,
+-/// `"npc_hide"` in `populate_dungeon_world`), since he's meant to look like the same NPC each
+-/// time. Without this cleanup, a client that already has tab-list/team state for that UUID/name
+-/// from the dungeon we just left sees a duplicate `ADD_PLAYER`/`CREATE_TEAM` for state it
+-/// already has when the new Mort spawns - which is exactly the kind of malformed sequence that
+-/// can corrupt a client's packet handling for the rest of that burst (chunk data, other entity
+-/// spawns included), not just Mort himself.
++/// Only the tab entry is dungeon-specific. Keep the connection-wide hidden team.
+ fn remove_stale_mort_client_state(player: &mut Player) {
+@@ -62,13 +51,3 @@ fn remove_stale_mort_client_state(player: &mut Player) {
+     });
+-    player.write_packet(&Teams {
+-        name: SizedString::truncated("npc_hide"),
+-        display_name: SizedString::truncated(""),
+-        prefix: SizedString::truncated(""),
+-        suffix: SizedString::truncated(""),
+-        name_tag_visibility: SizedString::truncated("never"),
+-        color: 0,
+-        players: vec![],
+-        action: REMOVE_TEAM,
+-        friendly_flags: 0,
+-    });
++
+ }
+@@ -97,2 +76,20 @@ pub(crate) fn full_dungeon_chunk_bounds() -> (i32, i32, i32, i32) {
+ 
++// A full terrain replacement can leave old skull tile entities rendering in air.
++// Explicitly remove the old blocks before the replacement chunk and its secrets arrive.
++fn old_skulls(chunk: &Chunk, cx: i32, cz: i32) -> Vec<crate::server::block::block_position::BlockPos> {
++    use crate::server::block::block_position::BlockPos;
++    let mut positions = Vec::new();
++    for (sy, section) in chunk.chunk_sections.iter().enumerate() {
++        let Some(section) = section else { continue };
++        for (i, state) in section.data.iter().enumerate() {
++            if state >> 4 == 144 {
++                let i = i as i32;
++                positions.push(BlockPos::new(cx * 16 + (i & 15),
++                    sy as i32 * 16 + (i >> 8), cz * 16 + ((i >> 4) & 15)));
++            }
++        }
++    }
++    positions
++}
++
+ /// Wipes every chunk in the given (inclusive) chunk range back to a truly empty chunk - not a
+@@ -104,2 +101,9 @@ pub(crate) fn wipe_chunk_range(world: &mut World, min_x: i32, max_x: i32, min_z:
+             if let Some(chunk) = world.chunk_grid.get_chunk_mut(chunk_x, chunk_z) {
++                for block_pos in old_skulls(chunk, chunk_x, chunk_z) {
++                    for player in world.players.values_mut() {
++                        player.write_packet(&crate::net::protocol::play::clientbound::BlockChange {
++                            block_pos, block_state: 0,
++                        });
++                    }
++                }
+                 *chunk = Chunk::new();
+@@ -126,9 +130,5 @@ pub(crate) fn discard_chunk_packet_noise(world: &mut World, min_x: i32, max_x: i
+ ///
+-/// Deliberately NOT `server::sync_player_view` (which windows around the player's *current*
+-/// position via view distance): the region `switch_dungeon` just wiped and rebuilt can be wider
+-/// than a view-distance window from the new spawn point covers, and any chunk left out of the
+-/// resync would be blank/rebuilt server-side but never actually told to the client - showing as
+-/// a hole straight through to the void even though the new dungeon's geometry is really there.
+-/// Using the exact same bounds that were wiped guarantees full coverage with no gap.
+ pub(crate) fn resync_chunk_range(world: &mut World, player: &mut Player, min_x: i32, max_x: i32, min_z: i32, max_z: i32) {
++    // A replacement snapshot supersedes queued terrain from the previous layout.
++    player.pending_chunk_sync.clear();
+     for chunk_x in min_x..=max_x {
+@@ -175,2 +175,3 @@ pub fn switch_dungeon(server: &mut Server) -> anyhow::Result<()> {
+     server.tasks.clear();
++    server.world.mined_blocks.clear();
+ 
+@@ -295 +296,11 @@ pub fn switch_dungeon(server: &mut Server) -> anyhow::Result<()> {
+ }
++
++#[test]
++fn old_skulls_use_exact_world_coordinates() {
++    use crate::server::block::{blocks::Blocks, block_position::BlockPos};
++    let mut chunk = Chunk::new();
++    let section = chunk.get_or_put_section(4).as_mut().unwrap();
++    section.set_block_at(Blocks::from((144u16 << 4) | 1), 3, 5, 14);
++    section.set_block_at(Blocks::from(54u16 << 4), 2, 5, 14);
++    assert_eq!(old_skulls(&chunk, -4, -7), vec![BlockPos::new(-61, 69, -98)]);
++}
+diff --git a/src/server/player/player.rs b/src/server/player/player.rs
+index 8eec5e5..be2a8d1 100644
+--- a/src/server/player/player.rs
++++ b/src/server/player/player.rs
+@@ -17,13 +17,8 @@ use crate::server::world::World;
+ use std::collections::HashMap;
+-use std::ops::Index;
+ use tokio::sync::mpsc::UnboundedSender;
+ use uuid::Uuid;
+-use crate::server::items::item_stack::ItemStack;
+ 
+-/// type alias to represent a client's user id.
+-///
+-/// alias for a u32
++
+ pub type ClientId = u32;
+ 
+-// add uuid
+ #[derive(Debug, Clone)]
+@@ -71,3 +66,4 @@ pub struct Player {
+     pub current_ui: UI,
+-    // pub current_ui: UI,
++    pub pickaxe_mode: crate::server::commands::PickaxeMode,
++    pub p3: Option<crate::dungeon::p3::drill::Run>,
+     pub current_terminal: Option<Terminal>,
+@@ -97,13 +93,3 @@ pub struct Player {
+ 
+-    /// World tick of the last `PlayerBlockPlacement` packet that fired a right-click ability
+-    /// (Etherwarp/Instant Transmission, Ender Pearl, Wither Impact, ...) while a block was within
+-    /// normal reach. Real vanilla 1.8 sends *two* `PlayerBlockPlacement` packets for one physical
+-    /// right-click whenever a block is in reach but the held item has no server-registered
+-    /// "use on block" behavior (which none of these items do): one targeting the real block, then
+-    /// a fallback packet - confirmed live via `[RECONCILE-DEBUG]`/`[ETHERWARP-DEBUG]` logging,
+-    /// which showed both `server_teleport` calls for a single click landing in the *same* world
+-    /// tick, each computed from the position the other had just set - i.e. one click producing
+-    /// two stacked one-tile hops, which is exactly "sends me one more over." Same root cause and
+-    /// same fix shape as `last_entity_interact_tick` above (that one guards the analogous
+-    /// two-packets-per-click quirk for `UseEntity`), just for this different packet type.
++    /// Deduplicate the targeted placement and air-use packets sent by one click.
+     pub last_block_ability_tick: u64,
+@@ -111,3 +97,3 @@ pub struct Player {
+     // Lava bounce tracking
+-    pub in_lava: bool,
++    pub chest_boost_tick: u64,
+     pub lava_bounce_last_tick: u64,
+@@ -134,3 +120,3 @@ pub struct Player {
+     /// Whether the "Undersized party!" head in the CNC menu has already been clicked this menu
+-    /// session - it's single-use per opening, reset to `false` each time `/cnc` (re)opens the
++    /// session - it's single-use per opening, reset to `false` each time `/newrun` (re)opens the
+     /// menu (see `Cnc::run`), not per-player-lifetime.
+@@ -143,12 +129,5 @@ pub struct Player {
+ 
+-    /// Chunk coordinates still owed to this player from their last `sync_player_view` call
+-    /// (initial join, or a full dungeon resync), nearest-first, drained a handful per tick by
+-    /// `main.rs`'s tick loop instead of all at once. See `sync_player_view`'s doc comment for
+-    /// why: sending the *entire* view distance's worth of `ChunkData` (169 chunks at
+-    /// `VIEW_DISTANCE=6`) in one synchronous burst overwhelms the vanilla 1.8 client's chunk
+-    /// mesh-building queue, and any entity spawn packet for a chunk whose render mesh hasn't
+-    /// been built yet renders as invisible until a full reload (F3+A) forces every chunk to
+-    /// rebuild at once - "sometimes entities need F3+A to show, like arrows, if I join and
+-    /// shoot the bow" is exactly that race, since a fired arrow's spawn packet can easily land
+-    /// in the same burst as (or right after) a hundred-plus still-unmeshed chunks.
++    pub last_mort_tick: Option<u32>,
++    pub(crate) p3_preview: std::collections::HashSet<(i32, i32, i32)>,
++    /// Remaining nonempty terrain from the initial join, nearest first.
+     pub pending_chunk_sync: Vec<(i32, i32)>,
+@@ -274,2 +253,3 @@ impl Player {
+             network_tx: server.network_tx.clone(),
++            pickaxe_mode: crate::server::commands::PickaxeMode::load(&profile.username),
+             profile,
+@@ -282,11 +262,2 @@ impl Player {
+             pitch,
+-            // Must match `position`/`yaw`/`pitch` above, not a hardcoded zero: main.rs's
+-            // per-tick view-diff compares `position` against `last_position` to compute which
+-            // chunks are newly in view. A mismatched last_position here makes literally every
+-            // chunk within view distance look "new" on the player's very first tick, which
+-            // redundantly re-sends every entity's spawn packets a second time - right after
+-            // the join handler above already sent them once via `for_each_in_view`. For
+-            // player-model entities (Mort, NPC mobs) that means a duplicate PlayerListItem +
+-            // CREATE_TEAM + SpawnPlayer sequence to the same client, which is what was causing
+-            // broken rendering/interaction (not just occasional invisibility).
+             last_position: position,
+@@ -305,2 +276,3 @@ impl Player {
+             current_ui: UI::None,
++            p3: None,
+             current_terminal: None,
+@@ -320,3 +292,3 @@ impl Player {
+             // Lava bounce tracking
+-            in_lava: false,
++            chest_boost_tick: 0,
+             lava_bounce_last_tick: 0,
+@@ -339,2 +311,4 @@ impl Player {
+ 
++            last_mort_tick: None,
++            p3_preview: Default::default(),
+             pending_chunk_sync: Vec::new(),
+@@ -384,3 +358,2 @@ impl Player {
+ 
+-        // self.last_position = self.position;
+         self.position = DVec3::new(x, y, z);
+@@ -390,4 +363,2 @@ impl Player {
+ 
+-        // Check for lava bounce
+-        // self.check_lava_bounce();
+     }
+@@ -402,26 +373,3 @@ impl Player {
+     ///
+-    /// Deliberately does *not* touch `last_position` here. `main.rs`'s per-tick loop computes
+-    /// which chunks are newly in view by diffing `position` against `last_position` (see
+-    /// `ChunkDiff`/`for_each_diff`) - that comparison is what actually sends `ChunkData` for a
+-    /// destination the client doesn't already have and unloads chunks that fall out of view.
+-    /// Setting `last_position = pos` here would make that diff see zero movement (both sides of
+-    /// the comparison equal), permanently suppressing it for this jump - a real, previously-
+-    /// shipped bug: a teleport across a chunk boundary left the destination area completely
+-    /// unsent (not just unrendered - an actual chunk-shaped hole a player would fall through),
+-    /// unrecoverable by any client-side reload since the data was never sent, and only "fixed"
+-    /// by walking away and back because *that* produces a genuine `position != last_position` for
+-    /// one tick. Leaving `last_position` at wherever it was at the start of this tick makes a
+-    /// teleport look to that diff exactly like an ordinary (if very fast) multi-chunk move -
+-    /// which is already handled correctly, so nothing needs to be duplicated or invoked
+-    /// explicitly here. `main.rs`'s own end-of-tick `last_position = position` sync (unconditional,
+-    /// every tick, every player) catches `last_position` back up afterward, same as it does for
+-    /// real movement.
+-    ///
+-    /// A teleport fired again before the previous one is acknowledged simply replaces
+-    /// `pending_teleport` with its own (newer) destination - `position` is already correct for
+-    /// ray/reach calculations the instant this returns, regardless of what the client has or
+-    /// hasn't caught up to yet. `last_position` still isn't touched by the second call either, so
+-    /// the diff later this tick correctly reflects the *net* move for the whole tick (start-of-tick
+-    /// position to the final destination), exactly like it would for any other multi-step move
+-    /// packed into one tick.
++    /// Keep last_position until tick end to prioritize queued terrain after a warp.
+     pub fn server_teleport(&mut self, pos: DVec3, yaw: f32, pitch: f32, flags: u8) {
+@@ -511,51 +459,2 @@ impl Player {
+ 
+-    // /// Check for lava bounce when player enters lava
+-    // fn check_lava_bounce(&mut self) {
+-    //     use crate::server::block::blocks::Blocks;
+-    //     use crate::net::protocol::play::clientbound::EntityVelocity;
+-    //     use crate::net::var_int::VarInt;
+-    //     
+-    //     let world = self.world_mut();
+-    //     let block_pos = DVec3::new(
+-    //         self.position.x.floor(),
+-    //         self.position.y.floor(),
+-    //         self.position.z.floor(),
+-    //     );
+-    //     
+-    //     // Check if player's feet are touching lava surface (at floor level)
+-    //     let feet_block = world.get_block_at(block_pos.x as i32, block_pos.y as i32, block_pos.z as i32);
+-    //     let in_lava = match feet_block {
+-    //         Blocks::Lava { .. } | Blocks::FlowingLava { .. } => true,
+-    //         _ => false,
+-    //     };
+-    //     
+-    //     let was_in_lava = self.in_lava;
+-    //     self.in_lava = in_lava;
+-    //     
+-    //     // Only bounce when entering lava (not already in lava) and if enabled
+-    //     if in_lava && !was_in_lava && self.lava_bounce_enabled {
+-    //         let current_tick = world.tick_count;
+-    //         const LAVA_BOUNCE_COOLDOWN_TICKS: u64 = 10; // 500ms cooldown like Java
+-    //         
+-    //         // Use a shorter cooldown for 0 ping to prevent double bouncing
+-    //         const SHORT_BOUNCE_COOLDOWN_TICKS: u64 = 5; // 250ms for 0 ping scenarios
+-    //         
+-    //         if current_tick - self.lava_bounce_last_tick >= SHORT_BOUNCE_COOLDOWN_TICKS {
+-    //             
+-    //             // Apply upward velocity for lava bounce
+-    //             const LAVA_BOUNCE_VELOCITY: f64 = 0.5; // Upward velocity for instant surface bounce
+-    //             
+-    //             self.write_packet(&EntityVelocity {
+-    //                 entity_id: VarInt(self.entity_id),
+-    //                 velocity_x: (0.0 * 8000.0) as i16, // Keep horizontal motion
+-    //                 velocity_y: (LAVA_BOUNCE_VELOCITY * 8000.0) as i16, // Upward bounce
+-    //                 velocity_z: (0.0 * 8000.0) as i16, // Keep horizontal motion
+-    //             });
+-    //             
+-    //             self.lava_bounce_last_tick = current_tick;
+-    //             
+-    //         }
+-    //     }
+-    // }
+-    
+     pub fn collision_aabb(&self) -> AABB {
+@@ -747,13 +646,8 @@ impl Player {
+     pub fn open_ui(&mut self, ui: UI) {
++        let returned = self.current_ui == UI::Inventory && ui != UI::Inventory
++            && self.inventory.return_cursor();
+         self.current_ui = ui;
+-        // kind of temporary solution,
+-        // instead of just putting the item in an available slot if it is dragged
+-        if ui == UI::Inventory { 
+-            if let ItemSlot::Filled(item, _) = self.inventory.dragged_item { 
+-                self.write_packet(&SetSlot {
+-                    window_id: -1,
+-                    slot: 0,
+-                    item_stack: Some(item.get_item_stack()),
+-                })
+-            }
++        if returned {
++            self.save_layout();
++            self.sync_inventory();
+         }
+diff --git a/src/server/server.rs b/src/server/server.rs
+index 535152d..8393240 100644
+--- a/src/server/server.rs
++++ b/src/server/server.rs
+@@ -5,3 +5,2 @@ use crate::net::internal_packets::{MainThreadMessage, NetworkThreadMessage};
+ use crate::net::packets::packet::ProcessPacket;
+-use crate::net::packets::packet_serialize::PacketSerializable;
+ use crate::net::protocol::play::clientbound::{AddEffect, CustomPayload, EntityProperties, JoinGame, PlayerAbilities, PlayerListHeaderFooter, PositionLook};
+@@ -9,5 +8,4 @@ use crate::net::var_int::VarInt;
+ use crate::server::block::blocks::Blocks;
+-use crate::server::items::Item;
+ use crate::server::player::attribute::{Attribute, AttributeMap, AttributeModifier};
+-use crate::server::player::inventory::ItemSlot;
++use crate::server::player::inventory::Inventory;
+ use crate::server::player::player::Player;
+@@ -16,3 +14,2 @@ use crate::server::utils::player_list::header::header;
+ use crate::server::utils::tasks::Task;
+-use crate::server::world;
+ use crate::server::world::World;
+@@ -48,2 +45,3 @@ pub struct Server {
+     /// a distinct server launch mode, not an in-game toggle available on a normal dungeon run.
++    pub p3_mode: bool,
+     pub practice_mode: bool,
+@@ -64,2 +62,3 @@ impl Server {
+             door_type_blocks,
++            p3_mode: false,
+             practice_mode: false,
+@@ -87,3 +86,3 @@ impl Server {
+                     use crate::net::protocol::play::clientbound::EntityVelocity;
+-                    use crate::net::var_int::VarInt;
++
+                     
+@@ -173,6 +172,20 @@ impl Server {
+ 
+-                // Full chunk+entity resync around the player's current position - also reused
+-                // as-is by `dungeon_switch::switch_dungeon` to resync every connected player
+-                // into the freshly rebuilt dungeon.
+-                sync_player_view(&mut self.world, &mut player);
++                // Create one hidden team per connection, before any NPC spawns.
++                // Re-entering a chunk must not issue another CREATE_TEAM.
++                {
++                    use crate::server::utils::sized_string::SizedString;
++                    player.write_packet(&crate::net::protocol::play::clientbound::Teams {
++                        name: SizedString::truncated("npc_hide"),
++                        display_name: SizedString::truncated("npc_hide"),
++                        prefix: SizedString::truncated(""),
++                        suffix: SizedString::truncated(""),
++                        name_tag_visibility: SizedString::truncated("never"),
++                        color: 0,
++                        players: vec![SizedString::truncated("Mort")],
++                        action: crate::server::player::scoreboard::CREATE_TEAM,
++                        friendly_flags: 0,
++                    });
++                }
++
++                sync_player_view(&self.world, &mut player, self.p3_mode);
+ 
+@@ -196,2 +209,3 @@ impl Server {
+                 // (e.g. OdinClient's `LocationUtils`) depend on this line actually arriving.
++                self.world.player_info.bind_local_skin(&player.profile);
+                 player.write_packet(&self.world.player_info.new_packet());
+@@ -235,20 +249,3 @@ impl Server {
+ 
+-                player.inventory.set_slot(ItemSlot::Filled(Item::AspectOfTheVoid, 1), 37);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::DiamondPickaxe, 1), 38);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::SpiritSceptre, 1), 39);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::EnderPearl, 16), 43);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::MagicalMap, 1), 44);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::Hyperion, 1), 36);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::TacticalInsertion, 16), 41);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::SuperboomTNT, 64), 40);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::GoldenAxe, 1), 13);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::Terminator, 1), 42);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::BonzoStaff, 1), 14);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::JerryChineGun, 1), 15);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::VanillaChest, 64), 16);
+-                // Boots armor slot (5=helmet, 6=chestplate, 7=leggings, 8=boots) - was previously
+-                // only given via the `/depthstrider` testing command; now on by default so water
+-                // in the dungeon doesn't slow players down without them having to ask for it.
+-                player.inventory.set_slot(ItemSlot::Filled(Item::DepthStriderBoots, 1), 8);
+-
++                player.inventory = Inventory::load(&player.profile.username);
+                 player.sync_inventory();
+@@ -321,2 +318,3 @@ impl Server {
+ 
++                if self.p3_mode { crate::dungeon::p3::drill::join(&mut player); }
+                 self.world.players.insert(client_id, player);
+@@ -339,81 +337,46 @@ impl Server {
+ 
+-/// Chunk radius sent synchronously by `sync_player_view` - the rest of the view distance is
+-/// queued into `player.pending_chunk_sync` and trickled in a few at a time by
+-/// `drain_pending_chunk_sync` instead. See that field's doc comment for why: this radius still
+-/// covers well more than a player's immediate surroundings (where an item they use the instant
+-/// they spawn in, like an arrow, would land), so the one part of the view that has to be usable
+-/// *immediately* is never deferred.
+ const IMMEDIATE_SYNC_RADIUS: i32 = 2;
++const PENDING_CHUNKS_PER_TICK: usize = 8;
+ 
+-/// Sends `player` a full, authoritative snapshot of everything currently in view of their
+-/// position: fresh chunk data (`new = true`, so it fully replaces whatever the client
+-/// previously had for that chunk - no stray blocks can survive this) plus spawn/equipment
+-/// packets for every entity in those chunks. Used both for a brand-new player's initial join
+-/// and by `dungeon_switch::switch_dungeon` to resync every connected player into a freshly
+-/// rebuilt dungeon.
+-///
+-/// Only the immediate `IMMEDIATE_SYNC_RADIUS` chunks around `player` are sent synchronously here
+-/// - the remaining ring out to the full view distance is queued into `player.pending_chunk_sync`
+-/// and trickled a handful per tick by `drain_pending_chunk_sync` (called from `main.rs`'s tick
+-/// loop) instead of all landing in one burst. Sending the *entire* view distance at once (up to
+-/// 169 chunks at `VIEW_DISTANCE=6`) used to be genuinely correct as far as this server's own
+-/// packet delivery goes, but overwhelms the vanilla 1.8 client's own chunk mesh-building queue -
+-/// any entity spawned in a chunk whose render mesh hasn't been built yet renders as invisible
+-/// until a full client-side reload (F3+A) forces every chunk to rebuild at once. That's exactly
+-/// "sometimes entities need F3+A to show, like arrows, if I join and shoot the bow": a fired
+-/// arrow's spawn packet landing in the same tick as (or right after) a hundred-plus still-
+-/// unmeshed chunks. Splitting the burst doesn't change what eventually gets sent, just how
+-/// quickly - the full view distance still fills in within well under a second either way.
+-pub fn sync_player_view(world: &mut World, player: &mut Player) {
+-    let chunk_x = (player.position.x.floor() as i32) >> 4;
+-    let chunk_z = (player.position.z.floor() as i32) >> 4;
+-    let view_distance = world::VIEW_DISTANCE as i32 + 1;
+-
+-    let mut pending: Vec<(i32, i32)> = Vec::new();
+-
+-    world.chunk_grid.for_each_in_view(
+-        chunk_x,
+-        chunk_z,
+-        view_distance,
+-        |chunk, x, z| {
+-            if (x - chunk_x).abs() > IMMEDIATE_SYNC_RADIUS || (z - chunk_z).abs() > IMMEDIATE_SYNC_RADIUS {
+-                pending.push((x, z));
+-                return;
+-            }
++fn chunk_position(pos: crate::server::utils::dvec3::DVec3) -> (i32,i32) {
++    ((pos.x.floor() as i32) >> 4, (pos.z.floor() as i32) >> 4)
++}
+ 
+-            player.write_packet(&chunk.get_chunk_data(x, z, true));
++fn distance((x,z): (i32,i32), (cx,cz): (i32,i32)) -> i32 {
++    (x - cx).abs().max((z - cz).abs())
++}
+ 
+-            for entity_id in chunk.entities.iter_mut() {
+-                // A stale ID here (chunk-membership desync) should never crash this - skip it
+-                // rather than unwrap.
+-                let Some((entity, entity_impl)) = world.entities.get_mut(&entity_id) else { continue };
+-                // Player-model entities (e.g. Mort) need their tab-list entry before
+-                // SpawnPlayer or they render invisible - see `write_entity_spawn`.
+-                crate::server::world::write_entity_spawn(entity, entity_impl.as_mut(), &mut player.packet_buffer);
++pub(crate) fn prioritize_terrain(player: &mut Player) {
++    let center = chunk_position(player.position);
++    player.pending_chunk_sync.sort_unstable_by_key(|&pos| distance(pos, center));
++}
+ 
+-                // Resync equipment if this entity has equipment
+-                if let Some(equipment) = world.entity_equipment.get(&*entity_id) {
+-                    use crate::server::entity::spawn_equipped::send_equipment_packets;
+-                    send_equipment_packets(&mut player.packet_buffer, *entity_id, equipment);
+-                }
++// Plan one bounded snapshot. Empty padding and the unused world grid cost no packets.
++fn terrain(world: &World, boss: bool) -> Vec<(i32, i32)> {
++    let (min_x, max_x, min_z, max_z) = if boss {
++        crate::dungeon::p3::drill::ARENA_CHUNKS
++    } else {
++        crate::server::dungeon_switch::full_dungeon_chunk_bounds()
++    };
++    let mut chunks = Vec::new();
++    for x in min_x..=max_x {
++        for z in min_z..=max_z {
++            let Some(chunk) = world.chunk_grid.get_chunk(x, z) else { continue };
++            if !chunk.entities.is_empty() || chunk.chunk_sections.iter().flatten().any(|s| !s.is_empty()) {
++                chunks.push((x, z));
+             }
+         }
+-    );
+-
+-    // Nearest-first, so the trickle fills in outward from the player rather than in raw scan
+-    // order - the closer ring is more likely to matter (about to walk into view) than the far
+-    // edge of the view distance.
+-    pending.sort_by_key(|&(x, z)| (x - chunk_x).abs().max((z - chunk_z).abs()));
+-    player.pending_chunk_sync = pending;
++    }
++    chunks
+ }
+ 
+-/// How many queued `pending_chunk_sync` chunks to actually send each tick - see that field's and
+-/// `sync_player_view`'s doc comments for why this exists. Small enough that the client's own
+-/// chunk mesh-building never falls far behind the chunks it's being told about, but the full
+-/// view distance still fills in within about a second (169 chunks / 8 per tick ≈ 21 ticks).
+-const PENDING_CHUNKS_PER_TICK: usize = 8;
++fn sync_player_view(world: &World, player: &mut Player, boss: bool) {
++    let mut chunks = terrain(world, boss);
++    let center = chunk_position(player.position);
++    chunks.sort_unstable_by_key(|&pos| distance(pos, center));
++    let end = chunks.partition_point(|&pos| distance(pos, center) <= IMMEDIATE_SYNC_RADIUS);
++    player.pending_chunk_sync = chunks.split_off(end);
++    send_chunk_batch(player, chunks);
++}
+ 
+-/// Sends the next `PENDING_CHUNKS_PER_TICK` chunks (if any) queued by `sync_player_view` for
+-/// `player` - a no-op once the queue is empty, i.e. every tick after the first second or so
+-/// following a join or dungeon resync.
+ pub fn drain_pending_chunk_sync(player: &mut Player) {
+@@ -422,2 +385,6 @@ pub fn drain_pending_chunk_sync(player: &mut Player) {
+     }
++    // A warp during initial loading should not leave the destination at the back.
++    if chunk_position(player.position) != chunk_position(player.last_position) {
++        prioritize_terrain(player);
++    }
+     let take = player.pending_chunk_sync.len().min(PENDING_CHUNKS_PER_TICK);
+@@ -427,19 +394,3 @@ pub fn drain_pending_chunk_sync(player: &mut Player) {
+ 
+-/// Sends *every* chunk still queued in `player.pending_chunk_sync` right now, instead of
+-/// trickling `PENDING_CHUNKS_PER_TICK` per tick - use this immediately before teleporting a
+-/// player somewhere they might act on the destination instantly (`/practice`'s teleport is the
+-/// motivating case). `/practice` moves a player by directly overwriting `position`/
+-/// `last_position` together (see `practice::teleport_player`), which deliberately skips the
+-/// normal "you moved, resync newly-visible chunks" path in `main.rs`'s tick loop (that path
+-/// diffs against `last_position`, and there's no diff when the two already match) - so a
+-/// teleport is the *one* case that doesn't eventually self-correct via ordinary movement. Without
+-/// this, a `/practice` run soon enough after joining that some of the destination room's chunks
+-/// were still sitting in the staggered queue (see `sync_player_view`'s doc comment for why that
+-/// queue exists at all) would land the player in a room real block data hasn't fully arrived for
+-/// yet - invisible to the player only briefly (the queue drains within about a second either
+-/// way), but long enough that a mod doing a *one-time* read of the room's blocks on arrival (real
+-/// Odin's `WorldScan` room-identification is exactly this: a one-shot block-hash scan on room
+-/// entry, no retry if it reads incomplete data) can permanently misidentify the room for that
+-/// visit. Larger rooms - Blaze's tall shaft being the most extreme in the whole dungeon - are the
+-/// most likely to have some of their footprint still queued this soon after a join.
++/// Single-room practice needs a complete snapshot before Odin scans the room.
+ pub fn flush_all_pending_chunk_sync(player: &mut Player) {
+@@ -458,6 +409,3 @@ fn send_chunk_batch(player: &mut Player, batch: Vec<(i32, i32)>) {
+ 
+-        // A stale ID here (chunk-membership desync) should never crash this - collect only the
+-        // still-alive ones first, same as `main.rs`'s own `ChunkDiff::New` handling this replaces
+-        // for a moved/teleported player - and prune the rest from the chunk's own list below so
+-        // they don't linger forever (harmless if another player's batch already did it first).
++        // Ignore stale entity IDs left by despawns.
+         let valid_entity_ids: Vec<_> = chunk.entities.iter()
+@@ -481,2 +429,19 @@ fn send_chunk_batch(player: &mut Player, batch: Vec<(i32, i32)>) {
+     }
+-}
+\ No newline at end of file
++}
++
++#[cfg(test)]
++mod terrain_tests {
++    use super::*;
++    use crate::server::block::blocks::Blocks;
++
++    #[test]
++    fn join_includes_far_corners_once_and_skips_empty_padding() {
++        let mut world = World::new();
++        for (x,z) in [(-200,-200), (-9,-9), (133,146), (800,800)] {
++            world.set_block_at(Blocks::Bedrock, x, 70, z);
++        }
++        let dungeon = terrain(&world, false);
++        assert_eq!(dungeon, [(-13,-13), (-1,-1)]);
++        assert_eq!(terrain(&world, true), [(-1,-1), (8,9)]);
++    }
++}
+diff --git a/src/server/world.rs b/src/server/world.rs
+index 1f490c1..c343c13 100644
+--- a/src/server/world.rs
++++ b/src/server/world.rs
+@@ -18,6 +18,2 @@ use crate::server::utils::player_list::PlayerList;
+ use crate::server::redstone::RedstoneSystem;
+-use crate::server::block::metadata::BlockMetadata;
+-// use crate::dungeon::p3::simon_says::SimonSays;
+-// use crate::dungeon::p3::terminal::TerminalManager;
+-// use crate::dungeon::p3::p3_manager::P3Manager;
+ use std::collections::HashMap;
+@@ -26,2 +22,3 @@ use uuid::Uuid;
+ 
++mod mining;
+ pub mod tactical_insertion;
+@@ -30,4 +27,2 @@ pub mod fluid;
+ 
+-pub const VIEW_DISTANCE: u8 = 6;
+-
+ /// Cell size (blocks) for `World::mob_spatial_grid` - see that field's own doc comment. Coarser
+@@ -145,2 +140,3 @@ pub struct World {
+ 
++    pub(crate) terminator_hits: Vec<EntityId>,
+     pub entities_for_removal: Vec<EntityId>,
+@@ -156,5 +152,2 @@ pub struct World {
+ 
+-    // pub commands: Vec<Command>
+-    
+-    // pub player_info: PlayerList,
+     pub spawn_point: DVec3,
+@@ -168,2 +161,3 @@ pub struct World {
+     pub tick_count: u64,
++    pub(crate) mined_blocks: Vec<mining::Opening>,
+     
+@@ -174,11 +168,2 @@ pub struct World {
+     pub redstone_system: RedstoneSystem,
+-    
+-    // P3 Simon Says puzzle
+-    // pub simon_says: SimonSays,
+-    
+-    // P3 Terminal system
+-    // pub terminal_manager: TerminalManager,
+-    
+-    // P3 Manager
+-    // pub p3_manager: P3Manager,
+ }
+@@ -210,2 +195,3 @@ impl World {
+             entity_king_midas_hits: HashMap::new(),
++            terminator_hits: Vec::new(),
+             entities_for_removal: Vec::new(),
+@@ -221,6 +207,7 @@ impl World {
+             tick_count: 0,
++            mined_blocks: Vec::new(),
+             redstone_system: RedstoneSystem::new(),
+-            // simon_says: SimonSays::new(),
+-            // terminal_manager: TerminalManager::new(),
+-            // p3_manager: P3Manager::new(),
++
++
++
+             
+@@ -344,2 +331,3 @@ impl World {
+         self.tick_count = self.tick_count.wrapping_add(1);
++        self.restore_mined_blocks();
+         
+@@ -396,2 +384,12 @@ impl World {
+ 
++        for id in take(&mut self.terminator_hits) {
++            use crate::server::entity::dungeon_mobs::ai::combat;
++            if self.entities_for_removal.contains(&id) || !self.entity_mob_ai.contains_key(&id) {
++                continue;
++            }
++            if !combat::apply_king_midas_weapon_hit(self, id) {
++                combat::kill_mob(self, id);
++            }
++        }
++
+         // Migrate any entity that moved to a different chunk this tick (e.g. a dungeon mob
+@@ -413,4 +411,3 @@ impl World {
+ 
+-                // Process scheduled tactical insertions
+-        tactical_insertion::process(self)?;
++        tactical_insertion::process(self);
+         
+@@ -438,44 +435,2 @@ impl World {
+         
+-        // Process Simon Says puzzle timing system
+-        // self.simon_says.tick(self.tick_count);
+-        
+-        // Process Simon Says world tick actions
+-        // let actions_to_process = self.simon_says.get_pending_actions(self.tick_count);
+-        
+-        // for action in actions_to_process {
+-        //     match action {
+-        //         crate::dungeon::p3::simon_says::SolutionAction::RemoveButtons => {
+-        //             let button_positions = self.simon_says.get_button_positions();
+-        //             for pos in button_positions {
+-        //                 self.set_block_at(crate::server::block::blocks::Blocks::Air, pos.x, pos.y, pos.z);
+-        //             }
+-        //         }
+-        //         crate::dungeon::p3::simon_says::SolutionAction::ShowSeaLantern(pos) => {
+-        //             self.set_block_at(crate::server::block::blocks::Blocks::SeaLantern, pos.x, pos.y, pos.z);
+-        //         }
+-        //         crate::dungeon::p3::simon_says::SolutionAction::HideSeaLantern(pos) => {
+-        //             self.set_block_at(crate::server::block::blocks::Blocks::Obsidian, pos.x, pos.y, pos.z);
+-        //         }
+-        //         crate::dungeon::p3::simon_says::SolutionAction::ReplaceButtons => {
+-        //             let button_positions = self.simon_says.get_button_positions();
+-        //             for pos in button_positions {
+-        //                 self.set_block_at(
+-        //                     crate::server::block::blocks::Blocks::StoneButton { 
+-        //                         direction: crate::server::block::block_parameter::ButtonDirection::from_meta(2), 
+-        //                         powered: false 
+-        //                     }, 
+-        //                     pos.x, pos.y, pos.z
+-        //                 );
+-        //             }
+-        //         }
+-        //         crate::dungeon::p3::simon_says::SolutionAction::StartPuzzle => {
+-        //             self.simon_says.showing_solution = false;
+-        //         }
+-        //     }
+-        // }
+-        
+-        // Process redstone system updates
+-        // We'll handle redstone updates in the lever interaction instead
+-        
+-        
+         Ok(())
+@@ -484,2 +439,6 @@ impl World {
+     pub fn set_block_at(&mut self, block: Blocks, x: i32, y: i32, z: i32) {
++        // Permanent dungeon updates (including clearing to air) supersede old timers.
++        if !self.mined_blocks.is_empty() {
++            self.mined_blocks.retain(|opening| opening.pos != BlockPos::new(x, y, z));
++        }
+         self.chunk_grid.set_block_at(block, x, y, z);
+@@ -687,2 +646,2 @@ pub fn iterate_blocks<F>(
+     }
+-}
+\ No newline at end of file
++}
