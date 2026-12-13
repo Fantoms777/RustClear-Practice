@@ -1,64 +1,67 @@
 # RustClear Practice
 
-Local Minecraft 1.8.9 dungeon practice based on [Smalldungeons](https://github.com/Moo-ody/Smalldungeons) by Moo-ody. This repository contains a patch and an optional Forge corner map. The setup script fetches the original server at commit `833946a` and the [room data](https://github.com/Moo-ody/Evensmallerdungeonsdata) separately. Access to both repositories is required.
+Practice Catacombs clears, timed secret routes and Goldor’s P3 on a local **Minecraft Java 1.8.9** server. Add the [Forge corner map](#optional-corner-map) for an in-game overlay.
 
-## Start a server
+**[Download ZIP](https://github.com/thesmir/RustClear-Practice/archive/refs/heads/main.zip)** · [Setup](#setup) · [Launch modes](#launch-modes) · [Commands](#commands)
 
-### Windows 10 and 11
+## Setup
 
-1. Install [Git for Windows](https://gitforwindows.org/) and [Rust](https://rustup.rs/) with the default MSVC toolchain. Install the Visual Studio C++ build tools and Windows SDK when prompted.
-2. Download and extract the [project ZIP](https://github.com/thesmir/RustClear-Practice/archive/refs/heads/main.zip) into a short local path. Open the folder containing `setup.sh`, right-click inside it and choose **Open Git Bash here**.
-3. Run `bash setup.sh` once. Wait for Cargo to finish building.
-4. Double-click `RustClear.cmd` to play. For Goldor practice run `.\RustClear.cmd p3` in PowerShell from the project folder. Use `.\RustClear.cmd practice` for individual rooms.
+Extract the ZIP and open the folder containing `setup.sh`. Install the tools for your platform, then run `bash setup.sh` **once** in that folder.
 
-The launcher runs `server\target\release\RustClear.exe`. No WSL is required. Windows support is experimental until verified on a Windows machine.
+| Platform | Requirements | Where to run setup |
+| --- | --- | --- |
+| Windows 10/11 (experimental) | [Git for Windows](https://gitforwindows.org/), [Rust](https://rustup.rs/) with MSVC, Visual Studio C++ Build Tools and Windows SDK | Right-click the folder and choose **Open Git Bash here** |
+| macOS / Linux | Git, Bash, [Rust](https://rustup.rs/) and a system linker | Terminal |
 
-### macOS and Linux
+Setup downloads [Smalldungeons](https://github.com/Moo-ody/Smalldungeons/tree/833946a55ee7de0b367b45855968f3edb42ede83) by Moo-ody and its [room data](https://github.com/Moo-ody/Evensmallerdungeonsdata), applies the practice patch and builds the server. Wait for Cargo to finish.
 
-With Git, Bash and a current Rust toolchain installed, run the following from the project directory.
+## Launch modes
 
-```sh
-bash setup.sh
-cd server
-./target/release/RustClear
-```
+- **Windows** — Open PowerShell in the project folder, or double-click **RustClear.cmd** for a dungeon clear.
+- **macOS / Linux** — Open Terminal in the project folder and run `cd server` first.
 
-For later sessions, repeat just the last two lines from the project directory. For Goldor practice, add `p3` to the launch command. Use `practice` for individual rooms.
+Choose one mode.
 
-### Connect on any platform
+| Mode | Windows · PowerShell | macOS / Linux · Terminal |
+| --- | --- | --- |
+| Dungeon clear | `.\RustClear.cmd` | `./target/release/RustClear` |
+| Single room | `.\RustClear.cmd practice` | `./target/release/RustClear practice` |
+| Goldor P3 | `.\RustClear.cmd p3` | `./target/release/RustClear p3` |
 
-Join `localhost:4972` in Minecraft Java Edition 1.8.9. Keep the server window open while playing. Press Ctrl+C there to stop the server.
+In Minecraft, choose **Multiplayer → Direct Connect**, enter **`localhost:4972`** and join. Keep the server window open. To switch modes, stop the server with **Ctrl+C**, launch another mode and reconnect.
 
-| Minecraft command | Action |
-| --- | --- |
-| `/help` | List commands in the current mode |
-| `/newrun` | Open the undersized party menu. Click the head to start a fresh run. |
-| `/mort` | Open the ready menu |
-| `/pickaxe old` | Keep blocks intact |
-| `/pickaxe new` | Temporarily mine up to 20 blocks for 10 seconds |
-| `/practice <room> <door> <secrets>` | Load a practice room |
-| `/rs` | Restart the practice room |
-| `/p3 help` | List route and device drills |
-| `/boss p1` through `/boss p4` | Visit boss arenas |
+## Commands
 
-The boss arenas support exploration and P3 drills. Full boss battles are unimplemented. Crushers stay stationary in every room. Pickaxe preferences stay in the local server directory.
+Type `/help` for the current mode. Press **Tab** to complete room names and terminal types.
 
-## Player appearance
+| Mode | Command | What it does |
+| --- | --- | --- |
+| Clear | `/mort` | Open the ready menu |
+| Clear | `/newrun` | Open the party menu, then click the head for a fresh run |
+| Clear | `/dscore show` | Show the score breakdown |
+| Clear | `/term <type>` | Practice a terminal |
+| Room | `/practice <room> <door> <secrets>` | Choose an entrance and a secret target. Use `random` for any available door |
+| Room | `/rs` | Restart from the same entrance |
+| P3 | `/p3` · `/p3 retry` | Start the full route or retry your drill |
+| P3 | `/p3 s1` through `/p3 s4` | Practice one section |
+| P3 | `/p3 next` · `/p3 device` | Jump to the next station or the device |
+| P3 | `/p3 simon` · `/p3 lamps` · `/p3 align` · `/p3 targets` | Practice a specific device |
+| P3 | `/boss p1` through `/boss p4` | Explore a boss arena |
 
-At startup the server uses curl to fetch the featured profile’s current signed skin and equipped cape from Mojang. The UUID in the source is public and can be used to look up that profile. All local players use its appearance and keep their own names. Restart the server and reconnect after changing the skin or cape. Mojang and Minecraft may cache earlier textures. If curl is missing or the lookup fails, the server continues with the offline profile. No login or account token is required.
+**Room timer** — The clock starts when you move and stops when you reach your secret target.
+
+**Mining** — `/pickaxe new` removes eligible blocks for 10 seconds. Mining a 21st block restores the oldest one. Use `/pickaxe old` for instant restoration. Your choice is saved locally.
+
+**Practice limits** — Boss arenas support exploration and P3 drills. Full boss fights aren’t implemented. Crushers stay stationary.
+
+**Appearance** — Everyone keeps their username and shares the featured skin and cape. The server checks Mojang at startup using curl and falls back to the offline appearance if the lookup fails.
 
 ## Optional corner map
 
-From the project directory, use JDK 17 with the Forge 1.8.9 and LWJGL 2 jars from your installation.
+With JDK 17 installed, run this from the project folder in Terminal or Git Bash. Replace both paths with your Forge 1.8.9 and LWJGL 2 JARs.
 
 ```sh
-bash client/build.sh /path/to/forge.jar /path/to/lwjgl.jar
+bash client/build.sh "/path/to/forge.jar" "/path/to/lwjgl.jar"
 ```
 
-On Windows, run the same command in Git Bash with your actual jar paths, for example `bash client/build.sh "/c/Minecraft/forge.jar" "/c/Minecraft/lwjgl.jar"`. The script selects the Windows Java classpath separator automatically.
-
-Copy `client/RustClearCorner.jar` into your Forge instance's mods folder while the game is closed. Use Shift + [ and Shift + ] to resize the map. Compatible Odin versions can display map information underneath.
-
-## Verification
-
-From the server directory, run `cargo test --locked --bin RustClear -- --test-threads=1`. The room data repository can change independently of the server commit.
+Close Minecraft, copy `client/RustClearCorner.jar` into your Forge instance’s `mods` folder and relaunch. Use **Shift + [** to shrink the map and **Shift + ]** to enlarge it. Compatible Odin versions can show map info underneath.
