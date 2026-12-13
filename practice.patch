@@ -770,19 +770,6 @@ index 121bff4..e49c97e 100644
 +                            player.send_message("§cThis lever has already been used.");
 +                        }
                      }
-diff --git a/src/server/commands/impl/mod.rs b/src/server/commands/impl/mod.rs
-index 50d7bdf..c5f5e39 100644
---- a/src/server/commands/impl/mod.rs
-+++ b/src/server/commands/impl/mod.rs
-@@ -1 +1,2 @@
-+pub mod help;
- pub mod cnc;
-@@ -5,4 +6,3 @@ pub mod locraw;
- pub mod mort;
--pub mod p3;
--pub mod p3s;
-+pub mod pickaxe;
- pub mod practice;
 diff --git a/src/server/commands/impl/p3.rs b/src/server/commands/impl/p3.rs
 deleted file mode 100644
 index f0f8aff..0000000
@@ -1062,121 +1049,6 @@ index ceecb32..0000000
 -//         Vec::new() // No arguments needed
 -//     }
 -// }
-diff --git a/src/server/commands/impl/pickaxe.rs b/src/server/commands/impl/pickaxe.rs
-new file mode 100644
-index 0000000..a099433
---- /dev/null
-+++ b/src/server/commands/impl/pickaxe.rs
-@@ -0,0 +1,109 @@
-+//! Saved per-player choice between temporary mining and immediate block resync.
-+use crate::server::commands::{argument::Argument, command::CommandMetadata, outcome::Outcome};
-+use crate::server::player::player::Player;
-+use crate::server::world::World;
-+use std::fs;
-+use std::path::{Path, PathBuf};
-+
-+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-+pub enum PickaxeMode {
-+    Classic,
-+    Temporary,
-+}
-+
-+impl PickaxeMode {
-+    fn name(self) -> &'static str {
-+        match self {
-+            Self::Classic => "old",
-+            Self::Temporary => "new",
-+        }
-+    }
-+
-+    fn parse(value: &str) -> Option<Self> {
-+        match value {
-+            "old" => Some(Self::Classic),
-+            "new" => Some(Self::Temporary),
-+            _ => None,
-+        }
-+    }
-+
-+    pub(in crate::server) fn path(username: &str) -> PathBuf {
-+        // Offline players can share a UUID. Encode the name as a safe filename.
-+        let key: String = username.bytes().map(|b| format!("{:02x}", b.to_ascii_lowercase())).collect();
-+        let directory = if cfg!(test) {
-+            std::env::temp_dir().join(format!("rustclear-test-{}", std::process::id()))
-+        } else {
-+            PathBuf::from("config/rustclear")
-+        };
-+        directory.join(format!("pickaxe-{key}.txt"))
-+    }
-+
-+    fn read(path: &Path) -> Self {
-+        fs::read_to_string(path).ok()
-+            .and_then(|value| Self::parse(value.trim()))
-+            .unwrap_or(Self::Temporary)
-+    }
-+
-+    pub fn load(username: &str) -> Self {
-+        Self::read(&Self::path(username))
-+    }
-+
-+    fn save(self, path: &Path) -> std::io::Result<()> {
-+        if let Some(parent) = path.parent() {
-+            fs::create_dir_all(parent)?;
-+        }
-+        fs::write(path, self.name())
-+    }
-+}
-+
-+pub struct Pickaxe;
-+
-+impl CommandMetadata for Pickaxe {
-+    const NAME: &'static str = "pickaxe";
-+
-+    fn run(_: &mut World, player: &mut Player, args: &[&str]) -> anyhow::Result<Outcome> {
-+        let Some(arg) = args.first() else {
-+            player.send_message(&format!(
-+                "§ePickaxe §f{} §7• /pickaxe old (no breaking) • /pickaxe new (10s, 20 blocks)",
-+                player.pickaxe_mode.name()
-+            ));
-+            return Ok(Outcome::Success);
-+        };
-+        let Some(mode) = PickaxeMode::parse(arg) else {
-+            player.send_message("§eUse /pickaxe old or /pickaxe new.");
-+            return Ok(Outcome::Success);
-+        };
-+        player.pickaxe_mode = mode;
-+        player.send_message(match mode {
-+            PickaxeMode::Classic => "§aOld pickaxe enabled. Blocks stay intact.",
-+            PickaxeMode::Temporary => "§aNew pickaxe enabled. Up to 20 blocks for 10 seconds.",
-+        });
-+        if let Err(err) = mode.save(&PickaxeMode::path(&player.profile.username)) {
-+            eprintln!("Could not save pickaxe mode: {err}");
-+            player.send_message("§eSetting changed for this session only. Could not save it.");
-+        }
-+        Ok(Outcome::Success)
-+    }
-+
-+    fn arguments(_: &mut World, _: &mut Player) -> Vec<Argument> {
-+        vec![Argument::new("mode", false, vec!["old".into(), "new".into()])]
-+    }
-+}
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+
-+    #[test]
-+    fn pickaxe_preference_round_trip() {
-+        let path = std::env::temp_dir().join(format!("pickaxe-{}", uuid::Uuid::new_v4()));
-+        assert_eq!(PickaxeMode::read(&path), PickaxeMode::Temporary);
-+        for mode in [PickaxeMode::Classic, PickaxeMode::Temporary] {
-+            mode.save(&path).unwrap();
-+            assert_eq!(PickaxeMode::read(&path), mode);
-+        }
-+        fs::remove_file(path).unwrap();
-+        assert_eq!(PickaxeMode::path("PlayerOne"), PickaxeMode::path("playerone"));
-+        assert_ne!(PickaxeMode::path("A"), PickaxeMode::path("B"));
-+    }
-+}
 diff --git a/src/server/dungeon_switch.rs b/src/server/dungeon_switch.rs
 index d5a57b1..a71c00a 100644
 --- a/src/server/dungeon_switch.rs
@@ -1623,15 +1495,6 @@ index 6c08839..fcf4e49 100644
  pub mod commands;
 -pub mod lava_boost;
  pub mod redstone;
-diff --git a/src/server/player/container_ui.rs b/src/server/player/container_ui.rs
-index 84562e4..079d2d7 100644
---- a/src/server/player/container_ui.rs
-+++ b/src/server/player/container_ui.rs
-@@ -249,3 +249,3 @@ impl UI {
- 
--                        // TERMINAL COMPLETED
-+                        crate::dungeon::p3::drill::complete(player);
-                         return;
 diff --git a/src/server/player/mining.rs b/src/server/player/mining.rs
 new file mode 100644
 index 0000000..f16253e
@@ -1712,369 +1575,6 @@ index 8ff3532..1dc1944 100644
  pub mod attribute;
 +mod mining;
  pub mod packet_handling;
-diff --git a/src/server/player/packet_handling.rs b/src/server/player/packet_handling.rs
-index 877a91d..a69ddd1 100644
---- a/src/server/player/packet_handling.rs
-+++ b/src/server/player/packet_handling.rs
-@@ -1 +1,2 @@
-+use super::mining::dig_and_sync;
- use crate::net::packets::packet::ProcessPacket;
-@@ -33,2 +34,22 @@ impl ProcessPacket for ChatMessage {
- 
-+// Fallback for clients that send a swing or item use without targeting the NPC.
-+fn aiming_at_mort(player: &mut Player) -> bool {
-+    let world = player.world_mut();
-+    if !matches!(world.server_mut().dungeon.state, crate::dungeon::dungeon_state::DungeonState::NotReady) { return false; }
-+    let id = uuid::Uuid::parse_str(crate::MORT_UUID_STR).unwrap();
-+    let Some((mort,_)) = world.entities.values().find(|(e,_)| e.uuid == Some(id)) else { return false; };
-+    let yaw = (player.yaw as f64).to_radians();
-+    let pitch = (player.pitch as f64).to_radians();
-+    let x = mort.position.x - player.position.x;
-+    let z = mort.position.z - player.position.z;
-+    let t = -x*yaw.sin()+z*yaw.cos();
-+    let side = x*yaw.cos()+z*yaw.sin();
-+    let y = player.position.y + 1.62 - t*pitch.tan() - mort.position.y;
-+    if t > 0.0 && t <= 4.5 && side.abs() <= 0.48 && (-0.15..=2.3).contains(&y) {
-+        crate::open_mort(player);
-+        return true;
-+    }
-+    false
-+}
-+
- impl ProcessPacket for UseEntity {
-@@ -93,2 +114,27 @@ impl ProcessPacket for PlayerPositionLook {
- 
-+// Copy the action before invoking it. One-shot actions can remove their own
-+// registration or insert other actions, which invalidates a borrowed map entry.
-+fn use_block(player: &mut Player, pos: crate::server::block::block_position::BlockPos, left: bool) -> bool {
-+    use crate::server::block::block_interact_action::BlockInteractAction as Action;
-+    if pos.is_invalid() || player.p3.is_some() { return false; }
-+    let world = player.world_mut();
-+    let action = world.interactable_blocks.get(&pos).cloned();
-+    let action = match action {
-+        Some(a) => a,
-+        None if player.server_mut().dungeon.locked_chests.values()
-+            .any(|l| l.locked && l.lever_world_pos==pos) => Action::Lever,
-+        None => return false,
-+    };
-+    if left && !matches!(action, Action::Lever | Action::WitherDoor { .. } | Action::BloodDoor { .. }) {
-+        return false;
-+    }
-+    player.last_block_ability_tick = world.tick_count;
-+    action.interact(player, &pos);
-+    if left {
-+        // Reject the client-predicted dig on a locked door.
-+        super::mining::sync_block(player, pos);
-+    }
-+    true
-+}
-+
- impl ProcessPacket for PlayerDigging {
-@@ -97,71 +143,4 @@ impl ProcessPacket for PlayerDigging {
-             PlayerDiggingAction::StartDestroyBlock => {
--                // Left-click also opens a wither/blood door, same as right-click. Every block
--                // across the whole door face is already registered in `interactable_blocks`
--                // (see `Dungeon`'s door-registration loop), so this covers any part of the
--                // door, not just one spot - matches the `// todo: left click open doors` note
--                // that used to sit on `BlockInteractAction::WitherDoor`.
--                {
--                    let world = player.world_mut();
--                    if let Some(interact_block) = world.interactable_blocks.get(&self.position) {
--                        use crate::server::block::block_interact_action::BlockInteractAction;
--                        if matches!(interact_block, BlockInteractAction::WitherDoor { .. } | BlockInteractAction::BloodDoor { .. }) {
--                            interact_block.interact(player, &self.position);
--                            // Without a key, `interact()` returns without changing the block, but
--                            // nothing here tells the CLIENT that - vanilla still locally predicts
--                            // a normal dig (coal block has finite hardness), and once its own
--                            // timer completes it removes the block client-side regardless of what
--                            // the server actually did, with nothing left to correct it back since
--                            // this handler already returns before `FinishDestroyBlock` would fire
--                            // a resync. Send the true post-interact block state immediately so the
--                            // client can't end up desynced into thinking it mined through.
--                            let world = player.world_mut();
--                            let block = world.get_block_at(self.position.x, self.position.y, self.position.z);
--                            player.write_packet(&BlockChange {
--                                block_pos: self.position,
--                                block_state: block.get_block_state_id(),
--                            });
--                            return;
--                        }
--                    }
--                }
--
--                // Check for Simon Says puzzle first
--                // let action = {
--                //     let world = player.world_mut();
--                //     world.simon_says.handle_button_click(self.position, player.client_id, world.tick_count)
--                // };
--                // Simon Says puzzle handling - commented out
--                // let action = {
--                //     let world = player.world_mut();
--                //     world.simon_says.handle_button_click(self.position, player.client_id, world.tick_count)
--                // };
--                // match action {
--                //     Some(crate::dungeon::p3::simon_says::SimonSaysAction::BlockClick) => {
--                //         return; // Block the click
--                //     }
--                //     Some(crate::dungeon::p3::simon_says::SimonSaysAction::ShowSolution) => {
--                //         // ... (all Simon Says handling code)
--                //         return;
--                //     }
--                //     Some(crate::dungeon::p3::simon_says::SimonSaysAction::Continue) => {
--                //         return; // Continue with puzzle
--                //     }
--                //     Some(crate::dungeon::p3::simon_says::SimonSaysAction::SequenceCompleted) => {
--                //         // ... (sequence completion handling)
--                //         return;
--                //     }
--                //     Some(crate::dungeon::p3::simon_says::SimonSaysAction::Fail) => {
--                //         return;
--                //     }
--                //     Some(crate::dungeon::p3::simon_says::SimonSaysAction::Completed) => {
--                //         // ... (completion handling)
--                //         return;
--                //     }
--                //     None => {
--                //         // Not a Simon Says button, continue with normal processing
--                //     }
--                // }
--                // todo:
--                // when block toughness is added,
--                // replace check with if vanilla toughness would match
-+                if crate::dungeon::p3::drill::click(player,self.position){return;}
-+                if use_block(player,self.position,true) { return; }
-                 if let Some(ItemSlot::Filled(item, _)) = player.inventory.get_hotbar_slot(player.held_slot as usize) {
-@@ -169,21 +148,6 @@ impl ProcessPacket for PlayerDigging {
-                         Item::DiamondPickaxe | Item::GoldenAxe => {
--                            // Limit the mutable borrow of world to this scope
--                            {
--                                let world = player.world_mut();
--                                let block = world.get_block_at(self.position.x, self.position.y, self.position.z);
--                                player.write_packet(&BlockChange {
--                                    block_pos: self.position,
--                                    block_state: block.get_block_state_id(),
--                                })
--                            }
-+                            dig_and_sync(player,self.position);
-                         }
-                         Item::SuperboomTNT => {
--                            // Explode crypt near the targeted block
--                            let yaw = player.yaw;
--                            let dir = ((yaw.rem_euclid(360.0) + 45.0) / 90.0).floor() as i32 % 4; // 0=S,1=W,2=N,3=E (approx)
--                            let radius = match dir {
--                                0 | 3 => 3, // South or East => 3
--                                _ => 2,     // North or West => 2
--                            };
--                            let _ = player.server_mut().dungeon.superboom_at(self.position, radius);
-+                            crate::server::items::superboom(player, self.position);
-                         }
-@@ -194,11 +158,4 @@ impl ProcessPacket for PlayerDigging {
-             PlayerDiggingAction::FinishDestroyBlock => {
--                // Limit borrow scope
--                {
--                    let world = player.world_mut();
--                    let block = world.get_block_at(self.position.x, self.position.y, self.position.z);
--                    player.write_packet(&BlockChange {
--                        block_pos: self.position,
--                        block_state: block.get_block_state_id(),
--                    })
--                }
-+                // Slower tools complete the normal client mining cycle here.
-+                dig_and_sync(player,self.position);
-             }
-@@ -211,88 +168,33 @@ impl ProcessPacket for PlayerBlockPlacement {
-     fn process_with_player(&self, player: &mut Player) {
--        // Check for Simon Says puzzle first - commented out
--        // if !self.position.is_invalid() {
--        //     let action = {
--        //         let world = player.world_mut();
--        //         world.simon_says.handle_button_click(self.position, player.client_id, world.tick_count)
--        //     };
--        //     match action {
--        // Simon Says puzzle handling - commented out
--        // if !self.position.is_invalid() {
--        //     let action = {
--        //         let world = player.world_mut();
--        //         world.simon_says.handle_button_click(self.position, player.client_id, world.tick_count)
--        //     };
--        //     match action {
--        //         ... (all Simon Says handling code)
--        //     }
--        // }
--        
--        // Check if player is holding Bonzo Staff or Jerry-Chine Gun and handle accordingly
-+        if use_block(player,self.position,false) { return; }
-+        if self.position.is_invalid() && player.last_block_ability_tick != 0 &&
-+            player.last_block_ability_tick == player.world_mut().tick_count { return; }
-+        if aiming_at_mort(player) { return; }
-+        if crate::dungeon::p3::drill::click(player,self.position){return;}
-         if let Some(ItemSlot::Filled(item, _)) = player.inventory.get_hotbar_slot(player.held_slot as usize) {
--            if let Item::BonzoStaff = item {
--                // Handle Bonzo Staff block placement
-+            if player.p3.is_some() && matches!(item,Item::VanillaChest) {
-+                player.chest_boost_tick=player.world_mut().tick_count;
-+                // Undo client placement prediction. Practice never modifies arena blocks.
-                 if !self.position.is_invalid() {
--                    // Check if the block being clicked is interactable
--                    let world = player.world_mut();
--                    
--                    // If it's an interactable block, don't shoot Bonzo projectile
--                    if world.interactable_blocks.contains_key(&self.position) {
--                        // Handle block interaction normally
--                        if let Some(interact_block) = world.interactable_blocks.get(&self.position) {
--                            interact_block.interact(player, &self.position);
--                        }
--                        return;
-+                    if let Some(&(dx,dy,dz))=[(0,-1,0),(0,1,0),(0,0,-1),(0,0,1),(-1,0,0),(1,0,0)].get(self.placed_direction as usize){
-+                        let q=self.position;
-+                        let (x,y,z)=(q.x+dx,q.y+dy,q.z+dz);
-+                        let state=player.world_mut().get_block_at(x,y,z).get_block_state_id();
-+                        player.write_packet(&crate::net::protocol::play::clientbound::BlockChange{
-+                            block_pos:crate::server::block::block_position::BlockPos::new(x,y,z),block_state:state
-+                        });
-+                        player.sync_inventory();
-                     }
-                 }
--                
-+                return;
-+            }
-+            if let Item::BonzoStaff = item {
-                 // Shoot Bonzo projectile (either air click or non-interactable block)
--                if let Err(e) = player.shoot_bonzo_projectile() {
--                }
-+                let _ = player.shoot_bonzo_projectile();
-                 return;
-             } else if let Item::JerryChineGun = item {
--                // Handle Jerry-Chine Gun block placement
--                if !self.position.is_invalid() {
--                    // Check if the block being clicked is interactable
--                    let world = player.world_mut();
--                    
--                    // If it's an interactable block, don't shoot Jerry projectile
--                    if world.interactable_blocks.contains_key(&self.position) {
--                        // Handle block interaction normally
--                        if let Some(interact_block) = world.interactable_blocks.get(&self.position) {
--                            interact_block.interact(player, &self.position);
--                        }
--                        return;
--                    }
--                }
--                
-                 // Shoot Jerry projectile (either air click or non-interactable block)
--                if let Err(e) = player.shoot_jerry_projectile() {
--                }
-+                let _ = player.shoot_jerry_projectile();
-                 return;
-             } else if matches!(item, Item::SpiritSceptre | Item::AspectOfTheVoid | Item::EnderPearl | Item::Hyperion | Item::TacticalInsertion | Item::MagicalMap | Item::Terminator) {
--                // These items' abilities (etherwarp/ether transmission, pearl throw, wither
--                // impact, tactical insertion, map GUI, guided bat) go through the generic
--                // `Item::on_right_click` -> `Player::handle_right_click` path, which previously
--                // only ran from the "air click" branch below. Any target within normal ~5-block
--                // reach (e.g. etherwarping/pearling at a nearby wall) made the client report a
--                // valid block position instead, so the click silently did nothing - the ability
--                // only fired once the player's aim drifted past reach, using whatever aim/position
--                // had drifted to by then. Special-case them here (like Spirit Sceptre already was)
--                // so they always fire immediately on click, regardless of what's in reach, while
--                // still preferring a genuinely interactable block (chest/door/lever) if aimed at one.
--                // Per explicit correction, this direct-right-click path is fine for the Terminator
--                // too - a deliberate right-click on a secret chest/essence/lever should still open
--                // it same as any other item. It's only the Terminator's own ARROW landing on one
--                // mid-flight that must be restricted to Creeper Beams' lantern - see
--                // `ai::projectile`'s `SweepHit::Block` handling for that half of the fix.
--                if !self.position.is_invalid() {
--                    let world = player.world_mut();
--                    if world.interactable_blocks.contains_key(&self.position) {
--                        if let Some(interact_block) = world.interactable_blocks.get(&self.position) {
--                            interact_block.interact(player, &self.position);
--                        }
--                        return;
--                    }
--                }
--
-                 // Client may "predict" a placement; send rollback so it doesn't leave a ghost item/block.
-@@ -317,13 +219,3 @@ impl ProcessPacket for PlayerBlockPlacement {
- 
--                // Fire the item's ability (air click OR non-interactable block). Real vanilla
--                // sends *two* `PlayerBlockPlacement` packets for one physical right-click
--                // whenever a block is within reach but the held item has no server-registered
--                // "use on block" behavior (none of these items do) - one targeting the real
--                // block, then a fallback packet - so without this dedup the ability fires twice
--                // per click, each hop computed from where the other had just landed. Same shape
--                // as `UseEntity`'s own two-packets-per-click quirk above, guarded by
--                // `last_entity_interact_tick` - this is that same fix for this different packet
--                // type. Confirmed live: `server_teleport` firing twice in the same world tick for
--                // a single Etherwarp/Instant Transmission click, landing one extra tile past the
--                // real target every time.
-+                // A block click may also generate an air-use packet in the same tick.
-                 let tick = player.world_mut().tick_count;
-@@ -580,7 +472,3 @@ impl ProcessPacket for PlayerBlockPlacement {
-                         } else if room_name == "Golden Oasis" {
--                            // Extract room data we need before we can mutate
--                            let (corner, max_secrets) = {
--                                let room = &dungeon.rooms[room_index];
--                                (room.get_corner_pos(), room.room_data.secrets)
--                            };
-+                            let corner = dungeon.rooms[room_index].get_corner_pos();
-                             
-@@ -948,27 +836,6 @@ impl ProcessPacket for PlayerBlockPlacement {
-             
--            // Use Superboom TNT when right-clicking a block
--            if let Some(ItemSlot::Filled(item, _)) = player.inventory.get_hotbar_slot(player.held_slot as usize) {
--                if let Item::SuperboomTNT = item {
--                    let yaw = player.yaw;
--                    let dir = ((yaw.rem_euclid(360.0) + 45.0) / 90.0).floor() as i32 % 4; // 0=S,1=W,2=N,3=E (approx)
--                    let radius = match dir {
--                        0 | 3 => 3, // South or East => 3
--                        _ => 2,     // North or West => 2
--                    };
--                    // Center the explosion on the block the player actually targeted, not `pos`
--                    // (that's `self.position` shifted one cell by `placed_direction` to simulate
--                    // where a placed block would land - correct for the ghost-placement rollback
--                    // above, but it shifted the blast center itself by a full block depending on
--                    // which face was clicked, e.g. `pos.y += 1` for a top-face click. That made
--                    // the explosion's reach extend one block too far past the clicked block on
--                    // one side and fall one block short on the other.
--                    let _ = player.server_mut().dungeon.superboom_at(self.position, radius);
--                }
--            }
--
-+            if let Some(ItemSlot::Filled(Item::SuperboomTNT, _)) =
-+                player.inventory.get_hotbar_slot(player.held_slot as usize)
-             {
--                let world = player.world_mut();
--                if let Some(interact_block) = world.interactable_blocks.get(&self.position) {
--                    interact_block.interact(player, &self.position);
--                }
-+                crate::server::items::superboom(player, self.position);
-             }
-@@ -977,3 +844,2 @@ impl ProcessPacket for PlayerBlockPlacement {
-         }
--        // player.sync_inventory();
-     }
-@@ -991,2 +857,3 @@ impl ProcessPacket for ArmSwing {
-     fn process_with_player(&self, player: &mut Player) {
-+        if aiming_at_mort(player) { return; }
-         // The Terminator fires on a left-click swing too, not just right-click - matches
-@@ -1096,3 +963,9 @@ impl ProcessPacket for TabComplete {
- impl ProcessPacket for ClientSettings {
--    // render distance stuff
-+    fn process_with_player(&self, player: &mut Player) {
-+        use crate::server::entity::{entity_metadata::{EntityMetadata, EntityVariant}, player_skin_bits::SkinParts};
-+        use crate::net::{protocol::play::clientbound::PacketEntityMetadata, var_int::VarInt};
-+        let mut metadata = EntityMetadata::new(EntityVariant::Player);
-+        metadata.skin_parts = Some(SkinParts::from_bits_truncate(self.skin_parts));
-+        player.write_packet(&PacketEntityMetadata { entity_id: VarInt(player.entity_id), metadata });
-+    }
- }
-@@ -1136,2 +1009,6 @@ impl ProcessPacket for CustomPayload {
-     }
--}
-\ No newline at end of file
-+}
-+
-+#[cfg(test)]
-+#[path = "practice_tests.rs"]
-+mod practice_tests;
 diff --git a/src/server/player/practice_tests.rs b/src/server/player/practice_tests.rs
 new file mode 100644
 index 0000000..3d88bd5
@@ -3191,226 +2691,6 @@ index af2f9bb..63e1fbf 100644
 +    assert!(matches!(player.current_ui, UI::CncMenu));
 +    assert!(!player.cnc_undersized_used);
 +}
-diff --git a/src/server/commands/mod.rs b/src/server/commands/mod.rs
-index ce2c472..2665bea 100644
---- a/src/server/commands/mod.rs
-+++ b/src/server/commands/mod.rs
-@@ -1 +1,2 @@
-+use r#impl::help::Help;
- use crate::server::commands::argument::Argument;
-@@ -8,4 +9,4 @@ use crate::server::commands::r#impl::locraw::Locraw;
- use crate::server::commands::r#impl::mort::Mort;
--// use crate::server::commands::r#impl::p3::P3;
--// use crate::server::commands::r#impl::p3s::P3S;
-+use r#impl::pickaxe::Pickaxe;
-+pub use r#impl::pickaxe::PickaxeMode;
- use crate::server::commands::r#impl::practice::Practice;
-@@ -25,3 +26,5 @@ mod outcome;
- crate::command_registry! {
-+    Help,
-     Mort,
-+    Pickaxe,
-     Locraw,
-@@ -43,2 +46,10 @@ impl Command {
- 
-+        if matches!(parts[0], "p3" | "boss") {
-+            crate::dungeon::p3::drill::command(player,parts[0],parts.get(1).copied().unwrap_or(""));
-+            return Ok(());
-+        }
-+        if player.p3.is_some() && !matches!(parts[0], "help" | "locraw" | "pickaxe") {
-+            player.send_message("§eP3 practice mode. Use /p3 help.");
-+            return Ok(());
-+        }
-         if let Some(command) = Self::find(parts[0]) {
-diff --git a/src/server/commands/impl/help.rs b/src/server/commands/impl/help.rs
-new file mode 100644
-index 0000000..61e3911
---- /dev/null
-+++ b/src/server/commands/impl/help.rs
-@@ -0,0 +1,51 @@
-+use crate::server::commands::{argument::Argument, command::CommandMetadata, outcome::Outcome};
-+use crate::server::player::player::Player;
-+use crate::server::world::World;
-+
-+pub struct Help;
-+
-+const CLEAR: &[&str] = &[
-+    "§6RustClear §7• Clearing",
-+    "§b/mort §7Ready up  §b/newrun §7Open new run menu",
-+    "§b/term <type> §7Practice a terminal. Tab lists types.",
-+    "§b/dscore show §7View score breakdown",
-+    "§b/depthstrider §7Equip swimming boots",
-+    "§6Room practice only",
-+    "§b/practice <room> <door> <secrets> §7Load room",
-+    "§b/rs §7Restart room from last entrance",
-+    "§7For boss practice, launch §frustclear p3 §7in Terminal.",
-+];
-+
-+const BOSS: &[&str] = &[
-+    "§6RustClear §7• Boss practice",
-+    "§b/boss p1–p4 §7Visit an arena",
-+    "§b/p3 §7Start full route  §b/p3 retry §7Restart",
-+    "§b/p3 s1–s4 §7Practice one section",
-+    "§b/p3 next §7Next station  §b/p3 device §7Go to device",
-+    "§b/p3 simon, lamps, align, targets §7Pick one drill",
-+];
-+
-+impl CommandMetadata for Help {
-+    const NAME: &'static str = "help";
-+
-+    fn run(_: &mut World, player: &mut Player, args: &[&str]) -> anyhow::Result<Outcome> {
-+        let boss = player.p3.is_some() || player.server_mut().p3_mode;
-+        if args.first() == Some(&"debug") {
-+            player.send_message("§b/locraw §7Location data");
-+            if !boss {
-+                player.send_message("§cScore changes §7• /dscore death, puzzlefail, mimic or paul");
-+            }
-+            return Ok(Outcome::Success);
-+        }
-+        for line in if boss { BOSS } else { CLEAR } {
-+            player.send_message(line);
-+        }
-+        player.send_message("§b/pickaxe [old|new] §7Check or change mining mode");
-+        player.send_message("§b/help debug §7More commands");
-+        Ok(Outcome::Success)
-+    }
-+
-+    fn arguments(_: &mut World, _: &mut Player) -> Vec<Argument> {
-+        vec![Argument::new("page", false, vec!["debug".into()])]
-+    }
-+}
-diff --git a/src/server/player/player.rs b/src/server/player/player.rs
-index 8eec5e5..b804579 100644
---- a/src/server/player/player.rs
-+++ b/src/server/player/player.rs
-@@ -17,13 +17,8 @@ use crate::server::world::World;
- use std::collections::HashMap;
--use std::ops::Index;
- use tokio::sync::mpsc::UnboundedSender;
- use uuid::Uuid;
--use crate::server::items::item_stack::ItemStack;
- 
--/// type alias to represent a client's user id.
--///
--/// alias for a u32
-+
- pub type ClientId = u32;
- 
--// add uuid
- #[derive(Debug, Clone)]
-@@ -71,3 +66,4 @@ pub struct Player {
-     pub current_ui: UI,
--    // pub current_ui: UI,
-+    pub pickaxe_mode: crate::server::commands::PickaxeMode,
-+    pub p3: Option<crate::dungeon::p3::drill::Run>,
-     pub current_terminal: Option<Terminal>,
-@@ -97,13 +93,3 @@ pub struct Player {
- 
--    /// World tick of the last `PlayerBlockPlacement` packet that fired a right-click ability
--    /// (Etherwarp/Instant Transmission, Ender Pearl, Wither Impact, ...) while a block was within
--    /// normal reach. Real vanilla 1.8 sends *two* `PlayerBlockPlacement` packets for one physical
--    /// right-click whenever a block is in reach but the held item has no server-registered
--    /// "use on block" behavior (which none of these items do): one targeting the real block, then
--    /// a fallback packet - confirmed live via `[RECONCILE-DEBUG]`/`[ETHERWARP-DEBUG]` logging,
--    /// which showed both `server_teleport` calls for a single click landing in the *same* world
--    /// tick, each computed from the position the other had just set - i.e. one click producing
--    /// two stacked one-tile hops, which is exactly "sends me one more over." Same root cause and
--    /// same fix shape as `last_entity_interact_tick` above (that one guards the analogous
--    /// two-packets-per-click quirk for `UseEntity`), just for this different packet type.
-+    /// Deduplicate the targeted placement and air-use packets sent by one click.
-     pub last_block_ability_tick: u64,
-@@ -111,3 +97,3 @@ pub struct Player {
-     // Lava bounce tracking
--    pub in_lava: bool,
-+    pub chest_boost_tick: u64,
-     pub lava_bounce_last_tick: u64,
-@@ -134,3 +120,3 @@ pub struct Player {
-     /// Whether the "Undersized party!" head in the CNC menu has already been clicked this menu
--    /// session - it's single-use per opening, reset to `false` each time `/cnc` (re)opens the
-+    /// session - it's single-use per opening, reset to `false` each time `/newrun` (re)opens the
-     /// menu (see `Cnc::run`), not per-player-lifetime.
-@@ -153,2 +139,3 @@ pub struct Player {
-     /// in the same burst as (or right after) a hundred-plus still-unmeshed chunks.
-+    pub last_mort_tick: Option<u32>,
-     pub pending_chunk_sync: Vec<(i32, i32)>,
-@@ -274,2 +261,3 @@ impl Player {
-             network_tx: server.network_tx.clone(),
-+            pickaxe_mode: crate::server::commands::PickaxeMode::load(&profile.username),
-             profile,
-@@ -305,2 +293,3 @@ impl Player {
-             current_ui: UI::None,
-+            p3: None,
-             current_terminal: None,
-@@ -320,3 +309,3 @@ impl Player {
-             // Lava bounce tracking
--            in_lava: false,
-+            chest_boost_tick: 0,
-             lava_bounce_last_tick: 0,
-@@ -339,2 +328,3 @@ impl Player {
- 
-+            last_mort_tick: None,
-             pending_chunk_sync: Vec::new(),
-@@ -384,3 +374,2 @@ impl Player {
- 
--        // self.last_position = self.position;
-         self.position = DVec3::new(x, y, z);
-@@ -390,4 +379,2 @@ impl Player {
- 
--        // Check for lava bounce
--        // self.check_lava_bounce();
-     }
-@@ -511,51 +498,2 @@ impl Player {
- 
--    // /// Check for lava bounce when player enters lava
--    // fn check_lava_bounce(&mut self) {
--    //     use crate::server::block::blocks::Blocks;
--    //     use crate::net::protocol::play::clientbound::EntityVelocity;
--    //     use crate::net::var_int::VarInt;
--    //     
--    //     let world = self.world_mut();
--    //     let block_pos = DVec3::new(
--    //         self.position.x.floor(),
--    //         self.position.y.floor(),
--    //         self.position.z.floor(),
--    //     );
--    //     
--    //     // Check if player's feet are touching lava surface (at floor level)
--    //     let feet_block = world.get_block_at(block_pos.x as i32, block_pos.y as i32, block_pos.z as i32);
--    //     let in_lava = match feet_block {
--    //         Blocks::Lava { .. } | Blocks::FlowingLava { .. } => true,
--    //         _ => false,
--    //     };
--    //     
--    //     let was_in_lava = self.in_lava;
--    //     self.in_lava = in_lava;
--    //     
--    //     // Only bounce when entering lava (not already in lava) and if enabled
--    //     if in_lava && !was_in_lava && self.lava_bounce_enabled {
--    //         let current_tick = world.tick_count;
--    //         const LAVA_BOUNCE_COOLDOWN_TICKS: u64 = 10; // 500ms cooldown like Java
--    //         
--    //         // Use a shorter cooldown for 0 ping to prevent double bouncing
--    //         const SHORT_BOUNCE_COOLDOWN_TICKS: u64 = 5; // 250ms for 0 ping scenarios
--    //         
--    //         if current_tick - self.lava_bounce_last_tick >= SHORT_BOUNCE_COOLDOWN_TICKS {
--    //             
--    //             // Apply upward velocity for lava bounce
--    //             const LAVA_BOUNCE_VELOCITY: f64 = 0.5; // Upward velocity for instant surface bounce
--    //             
--    //             self.write_packet(&EntityVelocity {
--    //                 entity_id: VarInt(self.entity_id),
--    //                 velocity_x: (0.0 * 8000.0) as i16, // Keep horizontal motion
--    //                 velocity_y: (LAVA_BOUNCE_VELOCITY * 8000.0) as i16, // Upward bounce
--    //                 velocity_z: (0.0 * 8000.0) as i16, // Keep horizontal motion
--    //             });
--    //             
--    //             self.lava_bounce_last_tick = current_tick;
--    //             
--    //         }
--    //     }
--    // }
--    
-     pub fn collision_aabb(&self) -> AABB {
 diff --git a/src/server/chunk/chunk_grid.rs b/src/server/chunk/chunk_grid.rs
 index 067e623..1113fb8 100644
 --- a/src/server/chunk/chunk_grid.rs
@@ -4180,28 +3460,1217 @@ index dd7a800..3b701a4 100644
 +    response["properties"][0]["signature"] = json!(null);
 +    assert!(parse_skin(response.to_string().as_bytes()).is_none());
 +}
+diff --git a/src/server/utils/player_list/mod.rs b/src/server/utils/player_list/mod.rs
+index 3faaebd..5866205 100644
+--- a/src/server/utils/player_list/mod.rs
++++ b/src/server/utils/player_list/mod.rs
+@@ -49,2 +49,11 @@ impl PlayerList {
+ 
++    // 1.8 looks up skins by UUID. Keep the sorted class-slot name for dungeon mods.
++    pub fn bind_local_skin(&mut self, profile: &GameProfile) {
++        if let Some(texture) = profile.properties.get("textures") {
++            let slot = &mut self.lines[1].profile;
++            slot.uuid = profile.uuid;
++            slot.properties.insert("textures".into(), texture.clone());
++        }
++    }
++
+     pub fn new_packet(&self) -> PlayerListItem {
+diff --git a/src/server/commands/impl/help.rs b/src/server/commands/impl/help.rs
+new file mode 100644
+index 0000000..11c75e4
+--- /dev/null
++++ b/src/server/commands/impl/help.rs
+@@ -0,0 +1,52 @@
++use crate::server::commands::{argument::Argument, command::CommandMetadata, outcome::Outcome};
++use crate::server::player::player::Player;
++use crate::server::world::World;
++
++pub struct Help;
++
++const CLEAR: &[&str] = &[
++    "§6RustClear §7• Clearing",
++    "§b/mort §7Ready up  §b/newrun §7Open new run menu",
++    "§b/term <type> §7Practice a terminal. Tab lists types.",
++    "§b/dscore show §7View score breakdown",
++    "§b/depthstrider §7Equip swimming boots",
++    "§6Room practice only",
++    "§b/practice <room> <door> <secrets> §7Load room",
++    "§b/rs §7Restart room from last entrance",
++    "§7For boss practice, launch §frustclear p3 §7in Terminal.",
++];
++
++const BOSS: &[&str] = &[
++    "§6RustClear §7• Boss practice",
++    "§b/boss p1–p4 §7Visit an arena",
++    "§b/p3 §7Start full route  §b/p3 retry §7Restart",
++    "§b/p3 s1–s4 §7Practice one section",
++    "§b/p3 next §7Next station  §b/p3 device §7Go to device",
++    "§b/p3 simon, lamps, align, targets §7Pick one drill",
++];
++
++impl CommandMetadata for Help {
++    const NAME: &'static str = "help";
++
++    fn run(_: &mut World, player: &mut Player, args: &[&str]) -> anyhow::Result<Outcome> {
++        let boss = player.p3.is_some() || player.server_mut().p3_mode;
++        if args.first() == Some(&"debug") {
++            player.send_message("§b/locraw §7Location data");
++            if !boss {
++                player.send_message("§cScore changes §7• /dscore death, puzzlefail, mimic or paul");
++            }
++            return Ok(Outcome::Success);
++        }
++        for line in if boss { BOSS } else { CLEAR } {
++            player.send_message(line);
++        }
++        player.send_message("§b/pickaxe [old|new] §7Check or change mining mode");
++        player.send_message("§b/resetinv §7Restore all items and reset the saved layout");
++        player.send_message("§b/help debug §7More commands");
++        Ok(Outcome::Success)
++    }
++
++    fn arguments(_: &mut World, _: &mut Player) -> Vec<Argument> {
++        vec![Argument::new("page", false, vec!["debug".into()])]
++    }
++}
+diff --git a/src/server/commands/impl/mod.rs b/src/server/commands/impl/mod.rs
+index 50d7bdf..96522fc 100644
+--- a/src/server/commands/impl/mod.rs
++++ b/src/server/commands/impl/mod.rs
+@@ -1 +1,2 @@
++pub mod help;
+ pub mod cnc;
+@@ -5,4 +6,3 @@ pub mod locraw;
+ pub mod mort;
+-pub mod p3;
+-pub mod p3s;
++pub mod pickaxe;
+ pub mod practice;
+@@ -10 +10,3 @@ pub mod restart_room;
+ pub(crate) mod term;
++
++pub mod resetinv;
+diff --git a/src/server/commands/impl/pickaxe.rs b/src/server/commands/impl/pickaxe.rs
+new file mode 100644
+index 0000000..937f7ca
+--- /dev/null
++++ b/src/server/commands/impl/pickaxe.rs
+@@ -0,0 +1,113 @@
++//! Saved per-player choice between temporary mining and immediate block resync.
++use crate::server::commands::{argument::Argument, command::CommandMetadata, outcome::Outcome};
++use crate::server::player::player::Player;
++use crate::server::world::World;
++use std::fs;
++use std::path::{Path, PathBuf};
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum PickaxeMode {
++    Classic,
++    Temporary,
++}
++
++impl PickaxeMode {
++    fn name(self) -> &'static str {
++        match self {
++            Self::Classic => "old",
++            Self::Temporary => "new",
++        }
++    }
++
++    fn parse(value: &str) -> Option<Self> {
++        match value {
++            "old" => Some(Self::Classic),
++            "new" => Some(Self::Temporary),
++            _ => None,
++        }
++    }
++
++    pub(in crate::server) fn preference_path(username: &str, prefix: &str, extension: &str) -> PathBuf {
++        // Offline players can share a UUID. Encode the name as a safe filename.
++        let key: String = username.bytes().map(|b| format!("{:02x}", b.to_ascii_lowercase())).collect();
++        let directory = if cfg!(test) {
++            std::env::temp_dir().join(format!("rustclear-test-{}", std::process::id()))
++        } else {
++            PathBuf::from("config/rustclear")
++        };
++        directory.join(format!("{prefix}-{key}.{extension}"))
++    }
++
++    pub(in crate::server) fn path(username: &str) -> PathBuf {
++        Self::preference_path(username, "pickaxe", "txt")
++    }
++
++    fn read(path: &Path) -> Self {
++        fs::read_to_string(path).ok()
++            .and_then(|value| Self::parse(value.trim()))
++            .unwrap_or(Self::Temporary)
++    }
++
++    pub fn load(username: &str) -> Self {
++        Self::read(&Self::path(username))
++    }
++
++    fn save(self, path: &Path) -> std::io::Result<()> {
++        if let Some(parent) = path.parent() {
++            fs::create_dir_all(parent)?;
++        }
++        fs::write(path, self.name())
++    }
++}
++
++pub struct Pickaxe;
++
++impl CommandMetadata for Pickaxe {
++    const NAME: &'static str = "pickaxe";
++
++    fn run(_: &mut World, player: &mut Player, args: &[&str]) -> anyhow::Result<Outcome> {
++        let Some(arg) = args.first() else {
++            player.send_message(&format!(
++                "§ePickaxe §f{} §7• /pickaxe old (no breaking) • /pickaxe new (10s, 20 blocks)",
++                player.pickaxe_mode.name()
++            ));
++            return Ok(Outcome::Success);
++        };
++        let Some(mode) = PickaxeMode::parse(arg) else {
++            player.send_message("§eUse /pickaxe old or /pickaxe new.");
++            return Ok(Outcome::Success);
++        };
++        player.pickaxe_mode = mode;
++        player.send_message(match mode {
++            PickaxeMode::Classic => "§aOld pickaxe enabled. Blocks stay intact.",
++            PickaxeMode::Temporary => "§aNew pickaxe enabled. Up to 20 blocks for 10 seconds.",
++        });
++        if let Err(err) = mode.save(&PickaxeMode::path(&player.profile.username)) {
++            eprintln!("Could not save pickaxe mode: {err}");
++            player.send_message("§eSetting changed for this session only. Could not save it.");
++        }
++        Ok(Outcome::Success)
++    }
++
++    fn arguments(_: &mut World, _: &mut Player) -> Vec<Argument> {
++        vec![Argument::new("mode", false, vec!["old".into(), "new".into()])]
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn pickaxe_preference_round_trip() {
++        let path = std::env::temp_dir().join(format!("pickaxe-{}", uuid::Uuid::new_v4()));
++        assert_eq!(PickaxeMode::read(&path), PickaxeMode::Temporary);
++        for mode in [PickaxeMode::Classic, PickaxeMode::Temporary] {
++            mode.save(&path).unwrap();
++            assert_eq!(PickaxeMode::read(&path), mode);
++        }
++        fs::remove_file(path).unwrap();
++        assert_eq!(PickaxeMode::path("PlayerOne"), PickaxeMode::path("playerone"));
++        assert_ne!(PickaxeMode::path("A"), PickaxeMode::path("B"));
++    }
++}
+diff --git a/src/server/commands/impl/resetinv.rs b/src/server/commands/impl/resetinv.rs
+new file mode 100644
+index 0000000..6351429
+--- /dev/null
++++ b/src/server/commands/impl/resetinv.rs
+@@ -0,0 +1,20 @@
++use crate::server::commands::{argument::Argument, command::CommandMetadata, outcome::Outcome};
++use crate::server::player::{inventory::Inventory, player::Player};
++use crate::server::world::World;
++
++pub struct ResetInv;
++
++impl CommandMetadata for ResetInv {
++    const NAME: &'static str = "resetinv";
++
++    fn run(_: &mut World, player: &mut Player, _: &[&str]) -> anyhow::Result<Outcome> {
++        player.inventory = Inventory::default_kit();
++        player.sync_inventory();
++        if player.save_layout() {
++            player.send_message("§aFull kit and default layout restored.");
++        }
++        Ok(Outcome::Success)
++    }
++
++    fn arguments(_: &mut World, _: &mut Player) -> Vec<Argument> { vec![] }
++}
+diff --git a/src/server/commands/mod.rs b/src/server/commands/mod.rs
+index ce2c472..743c314 100644
+--- a/src/server/commands/mod.rs
++++ b/src/server/commands/mod.rs
+@@ -1 +1,3 @@
++use r#impl::help::Help;
++use r#impl::resetinv::ResetInv;
+ use crate::server::commands::argument::Argument;
+@@ -8,4 +10,4 @@ use crate::server::commands::r#impl::locraw::Locraw;
+ use crate::server::commands::r#impl::mort::Mort;
+-// use crate::server::commands::r#impl::p3::P3;
+-// use crate::server::commands::r#impl::p3s::P3S;
++use r#impl::pickaxe::Pickaxe;
++pub use r#impl::pickaxe::PickaxeMode;
+ use crate::server::commands::r#impl::practice::Practice;
+@@ -25,3 +27,6 @@ mod outcome;
+ crate::command_registry! {
++    Help,
++    ResetInv,
+     Mort,
++    Pickaxe,
+     Locraw,
+@@ -43,2 +48,10 @@ impl Command {
+ 
++        if matches!(parts[0], "p3" | "boss") {
++            crate::dungeon::p3::drill::command(player,parts[0],parts.get(1).copied().unwrap_or(""));
++            return Ok(());
++        }
++        if player.p3.is_some() && !matches!(parts[0], "help" | "locraw" | "pickaxe" | "resetinv") {
++            player.send_message("§eP3 practice mode. Use /p3 help.");
++            return Ok(());
++        }
+         if let Some(command) = Self::find(parts[0]) {
+diff --git a/src/server/player/container_ui.rs b/src/server/player/container_ui.rs
+index 84562e4..528a1e5 100644
+--- a/src/server/player/container_ui.rs
++++ b/src/server/player/container_ui.rs
+@@ -149,9 +149,6 @@ impl UI {
+             UI::Inventory => {
+-                if packet.slot_id == 44 {
+-                    player.sync_inventory();
+-                    return;
+-                }
+-                if player.inventory.click_slot(packet, &mut player.packet_buffer) {
+-                    player.sync_inventory();
++                if packet.window_id == 0 && player.inventory.click_slot(packet) {
++                    player.save_layout();
+                 }
++                player.sync_inventory();
+             },
+@@ -249,3 +246,3 @@ impl UI {
+ 
+-                        // TERMINAL COMPLETED
++                        crate::dungeon::p3::drill::complete(player);
+                         return;
+diff --git a/src/server/player/inventory.rs b/src/server/player/inventory.rs
+index 239d162..a0b54dd 100644
+--- a/src/server/player/inventory.rs
++++ b/src/server/player/inventory.rs
+@@ -1,3 +1,6 @@
+-use crate::net::packets::packet_buffer::PacketBuffer;
+-use crate::net::protocol::play::clientbound::SetSlot;
++use std::collections::BTreeMap;
++use std::fs;
++use std::path::PathBuf;
++use crate::server::commands::PickaxeMode;
++use super::player::Player;
+ use crate::net::protocol::play::serverbound::{ClickMode, ClickWindow};
+@@ -6,3 +9,3 @@ use crate::server::items::Item;
+ 
+-#[derive(Default, Debug, Clone)]
++#[derive(Default, Debug, Clone, PartialEq)]
+ pub enum ItemSlot {
+@@ -25,4 +28,22 @@ impl ItemSlot {
+ 
+-// this is currently a prototype/example idk
+-// im not sure how i want to handle items
++// Save positions only. Item identities and quantities always come from the server.
++const KIT: &[(Item, u8, usize)] = &[
++    (Item::DepthStriderBoots, 1, 8),
++    (Item::GoldenAxe, 1, 13),
++    (Item::BonzoStaff, 1, 14),
++    (Item::JerryChineGun, 1, 15),
++    (Item::VanillaChest, 64, 16),
++    (Item::Hyperion, 1, 36),
++    (Item::AspectOfTheVoid, 1, 37),
++    (Item::DiamondPickaxe, 1, 38),
++    (Item::SpiritSceptre, 1, 39),
++    (Item::SuperboomTNT, 64, 40),
++    (Item::TacticalInsertion, 16, 41),
++    (Item::Terminator, 1, 42),
++    (Item::EnderPearl, 16, 43),
++    (Item::MagicalMap, 1, 44),
++];
++type Layout = BTreeMap<String, usize>;
++const MOVABLE: std::ops::Range<usize> = 9..44;
++
+ #[derive(Debug)]
+@@ -32,2 +53,3 @@ pub struct Inventory {
+     pub(crate) dragged_item: ItemSlot,
++    origin: Option<usize>,
+ }
+@@ -39,3 +61,3 @@ impl Inventory {
+         const EMPTY: ItemSlot = ItemSlot::Empty;
+-        Inventory { items: [EMPTY; 45], dragged_item: EMPTY  }
++        Inventory { items: [EMPTY; 45], dragged_item: EMPTY, origin: None }
+     }
+@@ -61,3 +83,3 @@ impl Inventory {
+ 
+-    /// Places `item` in the first empty main-inventory/hotbar slot (9..45, skipping crafting and
++    /// Places `item` in the first empty main-inventory/hotbar slot (9..44, skipping crafting and
+     /// armor slots 0..9). Returns `false` if the inventory is completely full. Caller is
+@@ -65,3 +87,3 @@ impl Inventory {
+     pub fn add_item(&mut self, item: Item, count: u8) -> bool {
+-        if let Some(slot) = self.items[9..45].iter().position(|s| matches!(s, ItemSlot::Empty)) {
++        if let Some(slot) = self.items[MOVABLE].iter().position(|s| matches!(s, ItemSlot::Empty)) {
+             self.items[9 + slot] = ItemSlot::Filled(item, count);
+@@ -72,138 +94,110 @@ impl Inventory {
+     }
+-    
+-    pub fn click_slot(
+-        &mut self,
+-        packet: &ClickWindow,
+-        packet_buffer: &mut PacketBuffer
+-    ) -> bool {
+-        match packet.mode {
+-            ClickMode::NormalClick => {
+-                // if we ever have stackable items. this will need fixing
+-                if packet.slot_id < 0 { 
+-                    packet_buffer.write_packet(&SetSlot {
+-                        window_id: -1,
+-                        slot: 0,
+-                        item_stack: self.dragged_item.get_item_stack(),
+-                    })
+-                } else {
+-                    let slot = packet.slot_id as usize;
+-                    if is_valid_range(slot) {
+-                        let item = self.get_slot_cloned(slot);
+-
+-                        // Prevent moving locked items (e.g., Skyblock menu / magical map)
+-                        let clicked_locked = matches!(&item, ItemSlot::Filled(it, _) if !it.can_move_in_inventory());
+-                        let dragged_locked = matches!(&self.dragged_item, ItemSlot::Filled(it, _) if !it.can_move_in_inventory());
+-                        if clicked_locked || dragged_locked {
+-                            // Resync both cursor + slot back to client
+-                            packet_buffer.write_packet(&SetSlot {
+-                                window_id: -1,
+-                                slot: 0,
+-                                item_stack: self.dragged_item.get_item_stack(),
+-                            });
+-                            packet_buffer.write_packet(&SetSlot {
+-                                window_id: 0,
+-                                slot: packet.slot_id,
+-                                item_stack: item.get_item_stack(),
+-                            });
+-                            return false;
+-                        }
+-
+-                        self.set_slot(self.dragged_item.clone(), slot);
+-                        self.dragged_item = item;
+-                    }
+-                }
++
++    fn path(name: &str) -> PathBuf {
++        PickaxeMode::preference_path(name, "inventory", "json")
++    }
++
++    pub fn load(name: &str) -> Self {
++        let layout = fs::read(Self::path(name)).ok()
++            .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
++        Self::from_layout(&layout)
++    }
++
++    pub fn default_kit() -> Self { Self::from_layout(&Layout::new()) }
++
++    fn from_layout(layout: &Layout) -> Self {
++        let mut inv = Self::empty();
++        let mut missing = Vec::new();
++        for &(item, count, default) in KIT {
++            if !MOVABLE.contains(&default) {
++                inv.items[default] = ItemSlot::Filled(item, count);
++            } else if let Some(&slot) = layout.get(&format!("{item:?}"))
++                .filter(|s| MOVABLE.contains(*s) && matches!(inv.items[**s], ItemSlot::Empty))
++            {
++                inv.items[slot] = ItemSlot::Filled(item, count);
++            } else {
++                missing.push((item, count, default));
+             }
+-            ClickMode::ShiftClick => {
+-                let slot = packet.slot_id as usize;
+-                if is_valid_range(slot) {
+-                    let clicked_stack = self.get_slot_cloned(slot);
+-                    // Don't allow shift-moving locked items
+-                    if matches!(&clicked_stack, ItemSlot::Filled(it, _) if !it.can_move_in_inventory()) {
+-                        packet_buffer.write_packet(&SetSlot {
+-                            window_id: 0,
+-                            slot: packet.slot_id,
+-                            item_stack: clicked_stack.get_item_stack(),
+-                        });
+-                        return false;
+-                    }
+-                    let range = if slot >= 36 { 9..36 } else { 36..45 };
+-    
+-                    for index in range {
+-                        let item = self.get_slot_cloned(index);
+-                        if let ItemSlot::Empty = &item {
+-                            self.set_slot(clicked_stack, index);
+-                            self.set_slot(item, slot);
+-                            break;
+-                        }
+-                    }
++        }
++        // Keep valid placements even when an older layout lacks a newly added item.
++        for (item, count, default) in missing {
++            if matches!(inv.items[default], ItemSlot::Empty) {
++                inv.items[default] = ItemSlot::Filled(item, count);
++            } else {
++                assert!(inv.add_item(item, count), "practice kit exceeds inventory capacity");
++            }
++        }
++        inv
++    }
++
++    fn save(&self, name: &str) -> std::io::Result<()> {
++        if self.origin.is_some() { return Ok(()); }
++        let mut layout = Layout::new();
++        for slot in MOVABLE {
++            if let ItemSlot::Filled(item, _) = self.items[slot] {
++                if KIT.iter().any(|&(it, _, _)| it == item) {
++                    layout.insert(format!("{item:?}"), slot);
+                 }
+             }
+-            ClickMode::NumberKey => {
+-                let slot = packet.slot_id as usize;
+-                let button = packet.used_button as usize;
+-    
+-                if is_valid_range(slot) && button <= 9 {
+-    
+-                    // this is what hypixel does, that allows ghost pickaxes
+-                    let to_slot = 36 + button;
+-                    let item = self.get_slot_cloned(slot);
+-
+-                    // Prevent swapping locked items via hotkey
+-                    let from_locked = matches!(&item, ItemSlot::Filled(it, _) if !it.can_move_in_inventory());
+-                    let to_item = self.get_slot_cloned(to_slot);
+-                    let to_locked = matches!(&to_item, ItemSlot::Filled(it, _) if !it.can_move_in_inventory());
+-                    if from_locked || to_locked {
+-                        // Resync both involved slots
+-                        packet_buffer.write_packet(&SetSlot {
+-                            window_id: 0,
+-                            slot: slot as i16,
+-                            item_stack: item.get_item_stack(),
+-                        });
+-                        packet_buffer.write_packet(&SetSlot {
+-                            window_id: 0,
+-                            slot: to_slot as i16,
+-                            item_stack: to_item.get_item_stack(),
+-                        });
+-                        return false;
+-                    }
+-    
+-                    if to_slot == slot {
+-                        packet_buffer.write_packet(&SetSlot {
+-                            window_id: 0,
+-                            slot: slot as i16,
+-                            item_stack: item.get_item_stack(),
+-                        })
+-                    } else {
+-                        self.set_slot(item, to_slot);
+-                        self.set_slot(to_item, slot);
+-                    }
++        }
++        let path = Self::path(name);
++        fs::create_dir_all(path.parent().unwrap())?;
++        let temp = path.with_extension("tmp");
++        fs::write(&temp, serde_json::to_vec(&layout)?)?;
++        fs::rename(temp, path)
++    }
++
++    pub fn return_cursor(&mut self) -> bool {
++        let Some(slot) = self.origin.take() else { return false; };
++        std::mem::swap(&mut self.items[slot], &mut self.dragged_item);
++        true
++    }
++
++    // Only completed moves replace the last saved layout. While carrying an item,
++    // reserve the original slot so closing the inventory always has a safe destination.
++    pub fn click_slot(&mut self, packet: &ClickWindow) -> bool {
++        let slot = packet.slot_id as usize;
++        if !MOVABLE.contains(&slot) { return false; }
++        let movable = |s: &ItemSlot| !matches!(s, ItemSlot::Filled(it, _) if !it.can_move_in_inventory());
++        if !movable(&self.items[slot]) { return false; }
++        match packet.mode {
++            ClickMode::NormalClick => {
++                if self.origin.is_none() {
++                    if matches!(self.items[slot], ItemSlot::Empty) { return false; }
++                    self.origin = Some(slot);
++                }
++                std::mem::swap(&mut self.items[slot], &mut self.dragged_item);
++                if matches!(self.dragged_item, ItemSlot::Empty) {
++                    self.origin = None;
++                    return true;
+                 }
++                false
+             }
+-            ClickMode::MiddleClick => {
+-                
++            ClickMode::ShiftClick if self.origin.is_none() => {
++                let mut range = if slot >= 36 { 9..36 } else { 36..44 };
++                if matches!(self.items[slot], ItemSlot::Empty) { return false; }
++                let Some(dest) = range.find(|&i| matches!(self.items[i], ItemSlot::Empty))
++                    else { return false; };
++                self.items.swap(slot, dest);
++                true
+             }
+-            ClickMode::Drop => {
+-                let slot = packet.slot_id as usize;
+-                if is_valid_range(slot) {
+-                    // Prevent dropping locked items
+-                    let existing = self.get_slot_cloned(slot);
+-                    if matches!(&existing, ItemSlot::Filled(it, _) if !it.can_move_in_inventory()) {
+-                        packet_buffer.write_packet(&SetSlot {
+-                            window_id: 0,
+-                            slot: packet.slot_id,
+-                            item_stack: existing.get_item_stack(),
+-                        });
+-                        return false;
+-                    }
+-                    packet_buffer.write_packet(&SetSlot {
+-                        window_id: 0,
+-                        slot: packet.slot_id,
+-                        item_stack: existing.get_item_stack(),
+-                    })
+-                }
++            ClickMode::NumberKey if self.origin.is_none() && (0..8).contains(&packet.used_button) => {
++                let dest = 36 + packet.used_button as usize;
++                if !movable(&self.items[dest]) || self.items[slot] == self.items[dest] { return false; }
++                self.items.swap(slot, dest);
++                true
+             }
+-            ClickMode::Drag => {}
+-            ClickMode::DoubleClick => {}
++            _ => false,
++        }
++    }
++}
++
++impl Player {
++    pub fn save_layout(&mut self) -> bool {
++        if let Err(err) = self.inventory.save(&self.profile.username) {
++            eprintln!("Could not save inventory: {err}");
++            self.send_message("§eInventory changed for this session only. Could not save layout.");
++            return false;
+         }
+-        false
++        true
+     }
+@@ -211,4 +205,71 @@ impl Inventory {
+ 
+-fn is_valid_range(index: usize) -> bool {
+-    index >= 9 && index <= 43
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use ClickMode::*;
++
++    fn click(inv: &mut Inventory, mode: ClickMode, slot_id: i16, used_button: i8) -> bool {
++        inv.click_slot(&ClickWindow {
++            window_id: 0, slot_id, used_button, action_number: 1, mode, clicked_item: None,
++        })
++    }
++
++    fn complete(inv: &Inventory) {
++        for &(item, count, _) in KIT {
++            assert_eq!(inv.items.iter().filter(|s| **s == ItemSlot::Filled(item, count)).count(), 1);
++        }
++        assert_eq!(inv.items[8], ItemSlot::Filled(Item::DepthStriderBoots, 1));
++        assert_eq!(inv.items[44], ItemSlot::Filled(Item::MagicalMap, 1));
++        assert_eq!(inv.dragged_item, ItemSlot::Empty);
++    }
++
++    #[test]
++    fn moves_survive_reload_and_reset() {
++        let mut inv = Inventory::default_kit();
++        assert!(click(&mut inv, NumberKey, 14, 0));
++        assert!(click(&mut inv, ShiftClick, 43, 0));
++        assert!(click(&mut inv, ShiftClick, 16, 0));
++        assert!(!click(&mut inv, NormalClick, 40, 0));
++        assert!(click(&mut inv, NormalClick, 20, 0));
++        complete(&inv);
++        inv.save("LayoutTest").unwrap();
++        assert_eq!(Inventory::load("layouttest").items, inv.items);
++        assert_eq!(Inventory::load("Other").items, Inventory::default_kit().items);
++        assert!(!click(&mut inv, NormalClick, 20, 0));
++        inv.save("LayoutTest").unwrap();
++        assert_eq!(Inventory::load("LayoutTest").items[20], ItemSlot::Filled(Item::SuperboomTNT, 64));
++        Inventory::default_kit().save("LayoutTest").unwrap();
++        assert_eq!(Inventory::load("LayoutTest").items, Inventory::default_kit().items);
++        fs::remove_file(Inventory::path("LayoutTest")).unwrap();
++    }
++
++    #[test]
++    fn bad_layout_never_removes_gear() {
++        let path = Inventory::path("BadLayout");
++        fs::create_dir_all(path.parent().unwrap()).unwrap();
++        for bytes in ["{", "null", r#"{"Hyperion":13,"BonzoStaff":13,"EnderPearl":44,"Terminator":99,"GoldenAxe":8,"Unknown":9}"#] {
++            fs::write(&path, bytes).unwrap();
++            complete(&Inventory::load("BadLayout"));
++        }
++        fs::remove_file(path).unwrap();
++    }
++
++    #[test]
++    fn closing_a_swap_returns_the_cursor_and_drop_is_safe() {
++        let mut inv = Inventory::default_kit();
++        for button in [-1, 8, 9, 127] {
++            assert!(!click(&mut inv, NumberKey, 36, button));
++        }
++        assert!(!click(&mut inv, NormalClick, 44, 0));
++        assert!(!click(&mut inv, Drop, 36, 0));
++        assert!(!click(&mut inv, NormalClick, 36, 0));
++        assert!(!click(&mut inv, NormalClick, 40, 0));
++        assert!(!click(&mut inv, NormalClick, -999, 0));
++        assert!(!click(&mut inv, NumberKey, 13, 0));
++        assert!(!click(&mut inv, ShiftClick, 13, 0));
++        assert!(inv.return_cursor());
++        assert_eq!(inv.items[36], ItemSlot::Filled(Item::SuperboomTNT, 64));
++        assert_eq!(inv.items[40], ItemSlot::Filled(Item::Hyperion, 1));
++        complete(&inv);
++    }
+ }
+diff --git a/src/server/player/packet_handling.rs b/src/server/player/packet_handling.rs
+index 877a91d..ec3ac27 100644
+--- a/src/server/player/packet_handling.rs
++++ b/src/server/player/packet_handling.rs
+@@ -1 +1,2 @@
++use super::mining::dig_and_sync;
+ use crate::net::packets::packet::ProcessPacket;
+@@ -33,2 +34,22 @@ impl ProcessPacket for ChatMessage {
+ 
++// Fallback for clients that send a swing or item use without targeting the NPC.
++fn aiming_at_mort(player: &mut Player) -> bool {
++    let world = player.world_mut();
++    if !matches!(world.server_mut().dungeon.state, crate::dungeon::dungeon_state::DungeonState::NotReady) { return false; }
++    let id = uuid::Uuid::parse_str(crate::MORT_UUID_STR).unwrap();
++    let Some((mort,_)) = world.entities.values().find(|(e,_)| e.uuid == Some(id)) else { return false; };
++    let yaw = (player.yaw as f64).to_radians();
++    let pitch = (player.pitch as f64).to_radians();
++    let x = mort.position.x - player.position.x;
++    let z = mort.position.z - player.position.z;
++    let t = -x*yaw.sin()+z*yaw.cos();
++    let side = x*yaw.cos()+z*yaw.sin();
++    let y = player.position.y + 1.62 - t*pitch.tan() - mort.position.y;
++    if t > 0.0 && t <= 4.5 && side.abs() <= 0.48 && (-0.15..=2.3).contains(&y) {
++        crate::open_mort(player);
++        return true;
++    }
++    false
++}
++
+ impl ProcessPacket for UseEntity {
+@@ -93,2 +114,27 @@ impl ProcessPacket for PlayerPositionLook {
+ 
++// Copy the action before invoking it. One-shot actions can remove their own
++// registration or insert other actions, which invalidates a borrowed map entry.
++fn use_block(player: &mut Player, pos: crate::server::block::block_position::BlockPos, left: bool) -> bool {
++    use crate::server::block::block_interact_action::BlockInteractAction as Action;
++    if pos.is_invalid() || player.p3.is_some() { return false; }
++    let world = player.world_mut();
++    let action = world.interactable_blocks.get(&pos).cloned();
++    let action = match action {
++        Some(a) => a,
++        None if player.server_mut().dungeon.locked_chests.values()
++            .any(|l| l.locked && l.lever_world_pos==pos) => Action::Lever,
++        None => return false,
++    };
++    if left && !matches!(action, Action::Lever | Action::WitherDoor { .. } | Action::BloodDoor { .. }) {
++        return false;
++    }
++    player.last_block_ability_tick = world.tick_count;
++    action.interact(player, &pos);
++    if left {
++        // Reject the client-predicted dig on a locked door.
++        super::mining::sync_block(player, pos);
++    }
++    true
++}
++
+ impl ProcessPacket for PlayerDigging {
+@@ -96,72 +142,6 @@ impl ProcessPacket for PlayerDigging {
+         match self.action {
++            PlayerDiggingAction::DropAllItem | PlayerDiggingAction::DropItem => player.sync_inventory(),
+             PlayerDiggingAction::StartDestroyBlock => {
+-                // Left-click also opens a wither/blood door, same as right-click. Every block
+-                // across the whole door face is already registered in `interactable_blocks`
+-                // (see `Dungeon`'s door-registration loop), so this covers any part of the
+-                // door, not just one spot - matches the `// todo: left click open doors` note
+-                // that used to sit on `BlockInteractAction::WitherDoor`.
+-                {
+-                    let world = player.world_mut();
+-                    if let Some(interact_block) = world.interactable_blocks.get(&self.position) {
+-                        use crate::server::block::block_interact_action::BlockInteractAction;
+-                        if matches!(interact_block, BlockInteractAction::WitherDoor { .. } | BlockInteractAction::BloodDoor { .. }) {
+-                            interact_block.interact(player, &self.position);
+-                            // Without a key, `interact()` returns without changing the block, but
+-                            // nothing here tells the CLIENT that - vanilla still locally predicts
+-                            // a normal dig (coal block has finite hardness), and once its own
+-                            // timer completes it removes the block client-side regardless of what
+-                            // the server actually did, with nothing left to correct it back since
+-                            // this handler already returns before `FinishDestroyBlock` would fire
+-                            // a resync. Send the true post-interact block state immediately so the
+-                            // client can't end up desynced into thinking it mined through.
+-                            let world = player.world_mut();
+-                            let block = world.get_block_at(self.position.x, self.position.y, self.position.z);
+-                            player.write_packet(&BlockChange {
+-                                block_pos: self.position,
+-                                block_state: block.get_block_state_id(),
+-                            });
+-                            return;
+-                        }
+-                    }
+-                }
+-
+-                // Check for Simon Says puzzle first
+-                // let action = {
+-                //     let world = player.world_mut();
+-                //     world.simon_says.handle_button_click(self.position, player.client_id, world.tick_count)
+-                // };
+-                // Simon Says puzzle handling - commented out
+-                // let action = {
+-                //     let world = player.world_mut();
+-                //     world.simon_says.handle_button_click(self.position, player.client_id, world.tick_count)
+-                // };
+-                // match action {
+-                //     Some(crate::dungeon::p3::simon_says::SimonSaysAction::BlockClick) => {
+-                //         return; // Block the click
+-                //     }
+-                //     Some(crate::dungeon::p3::simon_says::SimonSaysAction::ShowSolution) => {
+-                //         // ... (all Simon Says handling code)
+-                //         return;
+-                //     }
+-                //     Some(crate::dungeon::p3::simon_says::SimonSaysAction::Continue) => {
+-                //         return; // Continue with puzzle
+-                //     }
+-                //     Some(crate::dungeon::p3::simon_says::SimonSaysAction::SequenceCompleted) => {
+-                //         // ... (sequence completion handling)
+-                //         return;
+-                //     }
+-                //     Some(crate::dungeon::p3::simon_says::SimonSaysAction::Fail) => {
+-                //         return;
+-                //     }
+-                //     Some(crate::dungeon::p3::simon_says::SimonSaysAction::Completed) => {
+-                //         // ... (completion handling)
+-                //         return;
+-                //     }
+-                //     None => {
+-                //         // Not a Simon Says button, continue with normal processing
+-                //     }
+-                // }
+-                // todo:
+-                // when block toughness is added,
+-                // replace check with if vanilla toughness would match
++                if crate::dungeon::p3::drill::click(player,self.position){return;}
++                if use_block(player,self.position,true) { return; }
+                 if let Some(ItemSlot::Filled(item, _)) = player.inventory.get_hotbar_slot(player.held_slot as usize) {
+@@ -169,21 +149,6 @@ impl ProcessPacket for PlayerDigging {
+                         Item::DiamondPickaxe | Item::GoldenAxe => {
+-                            // Limit the mutable borrow of world to this scope
+-                            {
+-                                let world = player.world_mut();
+-                                let block = world.get_block_at(self.position.x, self.position.y, self.position.z);
+-                                player.write_packet(&BlockChange {
+-                                    block_pos: self.position,
+-                                    block_state: block.get_block_state_id(),
+-                                })
+-                            }
++                            dig_and_sync(player,self.position);
+                         }
+                         Item::SuperboomTNT => {
+-                            // Explode crypt near the targeted block
+-                            let yaw = player.yaw;
+-                            let dir = ((yaw.rem_euclid(360.0) + 45.0) / 90.0).floor() as i32 % 4; // 0=S,1=W,2=N,3=E (approx)
+-                            let radius = match dir {
+-                                0 | 3 => 3, // South or East => 3
+-                                _ => 2,     // North or West => 2
+-                            };
+-                            let _ = player.server_mut().dungeon.superboom_at(self.position, radius);
++                            crate::server::items::superboom(player, self.position);
+                         }
+@@ -194,11 +159,4 @@ impl ProcessPacket for PlayerDigging {
+             PlayerDiggingAction::FinishDestroyBlock => {
+-                // Limit borrow scope
+-                {
+-                    let world = player.world_mut();
+-                    let block = world.get_block_at(self.position.x, self.position.y, self.position.z);
+-                    player.write_packet(&BlockChange {
+-                        block_pos: self.position,
+-                        block_state: block.get_block_state_id(),
+-                    })
+-                }
++                // Slower tools complete the normal client mining cycle here.
++                dig_and_sync(player,self.position);
+             }
+@@ -211,88 +169,33 @@ impl ProcessPacket for PlayerBlockPlacement {
+     fn process_with_player(&self, player: &mut Player) {
+-        // Check for Simon Says puzzle first - commented out
+-        // if !self.position.is_invalid() {
+-        //     let action = {
+-        //         let world = player.world_mut();
+-        //         world.simon_says.handle_button_click(self.position, player.client_id, world.tick_count)
+-        //     };
+-        //     match action {
+-        // Simon Says puzzle handling - commented out
+-        // if !self.position.is_invalid() {
+-        //     let action = {
+-        //         let world = player.world_mut();
+-        //         world.simon_says.handle_button_click(self.position, player.client_id, world.tick_count)
+-        //     };
+-        //     match action {
+-        //         ... (all Simon Says handling code)
+-        //     }
+-        // }
+-        
+-        // Check if player is holding Bonzo Staff or Jerry-Chine Gun and handle accordingly
++        if use_block(player,self.position,false) { return; }
++        if self.position.is_invalid() && player.last_block_ability_tick != 0 &&
++            player.last_block_ability_tick == player.world_mut().tick_count { return; }
++        if aiming_at_mort(player) { return; }
++        if crate::dungeon::p3::drill::click(player,self.position){return;}
+         if let Some(ItemSlot::Filled(item, _)) = player.inventory.get_hotbar_slot(player.held_slot as usize) {
+-            if let Item::BonzoStaff = item {
+-                // Handle Bonzo Staff block placement
++            if player.p3.is_some() && matches!(item,Item::VanillaChest) {
++                player.chest_boost_tick=player.world_mut().tick_count;
++                // Undo client placement prediction. Practice never modifies arena blocks.
+                 if !self.position.is_invalid() {
+-                    // Check if the block being clicked is interactable
+-                    let world = player.world_mut();
+-                    
+-                    // If it's an interactable block, don't shoot Bonzo projectile
+-                    if world.interactable_blocks.contains_key(&self.position) {
+-                        // Handle block interaction normally
+-                        if let Some(interact_block) = world.interactable_blocks.get(&self.position) {
+-                            interact_block.interact(player, &self.position);
+-                        }
+-                        return;
++                    if let Some(&(dx,dy,dz))=[(0,-1,0),(0,1,0),(0,0,-1),(0,0,1),(-1,0,0),(1,0,0)].get(self.placed_direction as usize){
++                        let q=self.position;
++                        let (x,y,z)=(q.x+dx,q.y+dy,q.z+dz);
++                        let state=player.world_mut().get_block_at(x,y,z).get_block_state_id();
++                        player.write_packet(&crate::net::protocol::play::clientbound::BlockChange{
++                            block_pos:crate::server::block::block_position::BlockPos::new(x,y,z),block_state:state
++                        });
++                        player.sync_inventory();
+                     }
+                 }
+-                
++                return;
++            }
++            if let Item::BonzoStaff = item {
+                 // Shoot Bonzo projectile (either air click or non-interactable block)
+-                if let Err(e) = player.shoot_bonzo_projectile() {
+-                }
++                let _ = player.shoot_bonzo_projectile();
+                 return;
+             } else if let Item::JerryChineGun = item {
+-                // Handle Jerry-Chine Gun block placement
+-                if !self.position.is_invalid() {
+-                    // Check if the block being clicked is interactable
+-                    let world = player.world_mut();
+-                    
+-                    // If it's an interactable block, don't shoot Jerry projectile
+-                    if world.interactable_blocks.contains_key(&self.position) {
+-                        // Handle block interaction normally
+-                        if let Some(interact_block) = world.interactable_blocks.get(&self.position) {
+-                            interact_block.interact(player, &self.position);
+-                        }
+-                        return;
+-                    }
+-                }
+-                
+                 // Shoot Jerry projectile (either air click or non-interactable block)
+-                if let Err(e) = player.shoot_jerry_projectile() {
+-                }
++                let _ = player.shoot_jerry_projectile();
+                 return;
+             } else if matches!(item, Item::SpiritSceptre | Item::AspectOfTheVoid | Item::EnderPearl | Item::Hyperion | Item::TacticalInsertion | Item::MagicalMap | Item::Terminator) {
+-                // These items' abilities (etherwarp/ether transmission, pearl throw, wither
+-                // impact, tactical insertion, map GUI, guided bat) go through the generic
+-                // `Item::on_right_click` -> `Player::handle_right_click` path, which previously
+-                // only ran from the "air click" branch below. Any target within normal ~5-block
+-                // reach (e.g. etherwarping/pearling at a nearby wall) made the client report a
+-                // valid block position instead, so the click silently did nothing - the ability
+-                // only fired once the player's aim drifted past reach, using whatever aim/position
+-                // had drifted to by then. Special-case them here (like Spirit Sceptre already was)
+-                // so they always fire immediately on click, regardless of what's in reach, while
+-                // still preferring a genuinely interactable block (chest/door/lever) if aimed at one.
+-                // Per explicit correction, this direct-right-click path is fine for the Terminator
+-                // too - a deliberate right-click on a secret chest/essence/lever should still open
+-                // it same as any other item. It's only the Terminator's own ARROW landing on one
+-                // mid-flight that must be restricted to Creeper Beams' lantern - see
+-                // `ai::projectile`'s `SweepHit::Block` handling for that half of the fix.
+-                if !self.position.is_invalid() {
+-                    let world = player.world_mut();
+-                    if world.interactable_blocks.contains_key(&self.position) {
+-                        if let Some(interact_block) = world.interactable_blocks.get(&self.position) {
+-                            interact_block.interact(player, &self.position);
+-                        }
+-                        return;
+-                    }
+-                }
+-
+                 // Client may "predict" a placement; send rollback so it doesn't leave a ghost item/block.
+@@ -317,13 +220,3 @@ impl ProcessPacket for PlayerBlockPlacement {
+ 
+-                // Fire the item's ability (air click OR non-interactable block). Real vanilla
+-                // sends *two* `PlayerBlockPlacement` packets for one physical right-click
+-                // whenever a block is within reach but the held item has no server-registered
+-                // "use on block" behavior (none of these items do) - one targeting the real
+-                // block, then a fallback packet - so without this dedup the ability fires twice
+-                // per click, each hop computed from where the other had just landed. Same shape
+-                // as `UseEntity`'s own two-packets-per-click quirk above, guarded by
+-                // `last_entity_interact_tick` - this is that same fix for this different packet
+-                // type. Confirmed live: `server_teleport` firing twice in the same world tick for
+-                // a single Etherwarp/Instant Transmission click, landing one extra tile past the
+-                // real target every time.
++                // A block click may also generate an air-use packet in the same tick.
+                 let tick = player.world_mut().tick_count;
+@@ -580,7 +473,3 @@ impl ProcessPacket for PlayerBlockPlacement {
+                         } else if room_name == "Golden Oasis" {
+-                            // Extract room data we need before we can mutate
+-                            let (corner, max_secrets) = {
+-                                let room = &dungeon.rooms[room_index];
+-                                (room.get_corner_pos(), room.room_data.secrets)
+-                            };
++                            let corner = dungeon.rooms[room_index].get_corner_pos();
+                             
+@@ -948,27 +837,6 @@ impl ProcessPacket for PlayerBlockPlacement {
+             
+-            // Use Superboom TNT when right-clicking a block
+-            if let Some(ItemSlot::Filled(item, _)) = player.inventory.get_hotbar_slot(player.held_slot as usize) {
+-                if let Item::SuperboomTNT = item {
+-                    let yaw = player.yaw;
+-                    let dir = ((yaw.rem_euclid(360.0) + 45.0) / 90.0).floor() as i32 % 4; // 0=S,1=W,2=N,3=E (approx)
+-                    let radius = match dir {
+-                        0 | 3 => 3, // South or East => 3
+-                        _ => 2,     // North or West => 2
+-                    };
+-                    // Center the explosion on the block the player actually targeted, not `pos`
+-                    // (that's `self.position` shifted one cell by `placed_direction` to simulate
+-                    // where a placed block would land - correct for the ghost-placement rollback
+-                    // above, but it shifted the blast center itself by a full block depending on
+-                    // which face was clicked, e.g. `pos.y += 1` for a top-face click. That made
+-                    // the explosion's reach extend one block too far past the clicked block on
+-                    // one side and fall one block short on the other.
+-                    let _ = player.server_mut().dungeon.superboom_at(self.position, radius);
+-                }
+-            }
+-
++            if let Some(ItemSlot::Filled(Item::SuperboomTNT, _)) =
++                player.inventory.get_hotbar_slot(player.held_slot as usize)
+             {
+-                let world = player.world_mut();
+-                if let Some(interact_block) = world.interactable_blocks.get(&self.position) {
+-                    interact_block.interact(player, &self.position);
+-                }
++                crate::server::items::superboom(player, self.position);
+             }
+@@ -977,3 +845,2 @@ impl ProcessPacket for PlayerBlockPlacement {
+         }
+-        // player.sync_inventory();
+     }
+@@ -991,2 +858,3 @@ impl ProcessPacket for ArmSwing {
+     fn process_with_player(&self, player: &mut Player) {
++        if aiming_at_mort(player) { return; }
+         // The Terminator fires on a left-click swing too, not just right-click - matches
+@@ -1096,3 +964,9 @@ impl ProcessPacket for TabComplete {
+ impl ProcessPacket for ClientSettings {
+-    // render distance stuff
++    fn process_with_player(&self, player: &mut Player) {
++        use crate::server::entity::{entity_metadata::{EntityMetadata, EntityVariant}, player_skin_bits::SkinParts};
++        use crate::net::{protocol::play::clientbound::PacketEntityMetadata, var_int::VarInt};
++        let mut metadata = EntityMetadata::new(EntityVariant::Player);
++        metadata.skin_parts = Some(SkinParts::from_bits_truncate(self.skin_parts));
++        player.write_packet(&PacketEntityMetadata { entity_id: VarInt(player.entity_id), metadata });
++    }
+ }
+@@ -1136,2 +1010,6 @@ impl ProcessPacket for CustomPayload {
+     }
+-}
+\ No newline at end of file
++}
++
++#[cfg(test)]
++#[path = "practice_tests.rs"]
++mod practice_tests;
+diff --git a/src/server/player/player.rs b/src/server/player/player.rs
+index 8eec5e5..a834d2d 100644
+--- a/src/server/player/player.rs
++++ b/src/server/player/player.rs
+@@ -17,13 +17,8 @@ use crate::server::world::World;
+ use std::collections::HashMap;
+-use std::ops::Index;
+ use tokio::sync::mpsc::UnboundedSender;
+ use uuid::Uuid;
+-use crate::server::items::item_stack::ItemStack;
+ 
+-/// type alias to represent a client's user id.
+-///
+-/// alias for a u32
++
+ pub type ClientId = u32;
+ 
+-// add uuid
+ #[derive(Debug, Clone)]
+@@ -71,3 +66,4 @@ pub struct Player {
+     pub current_ui: UI,
+-    // pub current_ui: UI,
++    pub pickaxe_mode: crate::server::commands::PickaxeMode,
++    pub p3: Option<crate::dungeon::p3::drill::Run>,
+     pub current_terminal: Option<Terminal>,
+@@ -97,13 +93,3 @@ pub struct Player {
+ 
+-    /// World tick of the last `PlayerBlockPlacement` packet that fired a right-click ability
+-    /// (Etherwarp/Instant Transmission, Ender Pearl, Wither Impact, ...) while a block was within
+-    /// normal reach. Real vanilla 1.8 sends *two* `PlayerBlockPlacement` packets for one physical
+-    /// right-click whenever a block is in reach but the held item has no server-registered
+-    /// "use on block" behavior (which none of these items do): one targeting the real block, then
+-    /// a fallback packet - confirmed live via `[RECONCILE-DEBUG]`/`[ETHERWARP-DEBUG]` logging,
+-    /// which showed both `server_teleport` calls for a single click landing in the *same* world
+-    /// tick, each computed from the position the other had just set - i.e. one click producing
+-    /// two stacked one-tile hops, which is exactly "sends me one more over." Same root cause and
+-    /// same fix shape as `last_entity_interact_tick` above (that one guards the analogous
+-    /// two-packets-per-click quirk for `UseEntity`), just for this different packet type.
++    /// Deduplicate the targeted placement and air-use packets sent by one click.
+     pub last_block_ability_tick: u64,
+@@ -111,3 +97,3 @@ pub struct Player {
+     // Lava bounce tracking
+-    pub in_lava: bool,
++    pub chest_boost_tick: u64,
+     pub lava_bounce_last_tick: u64,
+@@ -134,3 +120,3 @@ pub struct Player {
+     /// Whether the "Undersized party!" head in the CNC menu has already been clicked this menu
+-    /// session - it's single-use per opening, reset to `false` each time `/cnc` (re)opens the
++    /// session - it's single-use per opening, reset to `false` each time `/newrun` (re)opens the
+     /// menu (see `Cnc::run`), not per-player-lifetime.
+@@ -153,2 +139,3 @@ pub struct Player {
+     /// in the same burst as (or right after) a hundred-plus still-unmeshed chunks.
++    pub last_mort_tick: Option<u32>,
+     pub pending_chunk_sync: Vec<(i32, i32)>,
+@@ -274,2 +261,3 @@ impl Player {
+             network_tx: server.network_tx.clone(),
++            pickaxe_mode: crate::server::commands::PickaxeMode::load(&profile.username),
+             profile,
+@@ -305,2 +293,3 @@ impl Player {
+             current_ui: UI::None,
++            p3: None,
+             current_terminal: None,
+@@ -320,3 +309,3 @@ impl Player {
+             // Lava bounce tracking
+-            in_lava: false,
++            chest_boost_tick: 0,
+             lava_bounce_last_tick: 0,
+@@ -339,2 +328,3 @@ impl Player {
+ 
++            last_mort_tick: None,
+             pending_chunk_sync: Vec::new(),
+@@ -384,3 +374,2 @@ impl Player {
+ 
+-        // self.last_position = self.position;
+         self.position = DVec3::new(x, y, z);
+@@ -390,4 +379,2 @@ impl Player {
+ 
+-        // Check for lava bounce
+-        // self.check_lava_bounce();
+     }
+@@ -511,51 +498,2 @@ impl Player {
+ 
+-    // /// Check for lava bounce when player enters lava
+-    // fn check_lava_bounce(&mut self) {
+-    //     use crate::server::block::blocks::Blocks;
+-    //     use crate::net::protocol::play::clientbound::EntityVelocity;
+-    //     use crate::net::var_int::VarInt;
+-    //     
+-    //     let world = self.world_mut();
+-    //     let block_pos = DVec3::new(
+-    //         self.position.x.floor(),
+-    //         self.position.y.floor(),
+-    //         self.position.z.floor(),
+-    //     );
+-    //     
+-    //     // Check if player's feet are touching lava surface (at floor level)
+-    //     let feet_block = world.get_block_at(block_pos.x as i32, block_pos.y as i32, block_pos.z as i32);
+-    //     let in_lava = match feet_block {
+-    //         Blocks::Lava { .. } | Blocks::FlowingLava { .. } => true,
+-    //         _ => false,
+-    //     };
+-    //     
+-    //     let was_in_lava = self.in_lava;
+-    //     self.in_lava = in_lava;
+-    //     
+-    //     // Only bounce when entering lava (not already in lava) and if enabled
+-    //     if in_lava && !was_in_lava && self.lava_bounce_enabled {
+-    //         let current_tick = world.tick_count;
+-    //         const LAVA_BOUNCE_COOLDOWN_TICKS: u64 = 10; // 500ms cooldown like Java
+-    //         
+-    //         // Use a shorter cooldown for 0 ping to prevent double bouncing
+-    //         const SHORT_BOUNCE_COOLDOWN_TICKS: u64 = 5; // 250ms for 0 ping scenarios
+-    //         
+-    //         if current_tick - self.lava_bounce_last_tick >= SHORT_BOUNCE_COOLDOWN_TICKS {
+-    //             
+-    //             // Apply upward velocity for lava bounce
+-    //             const LAVA_BOUNCE_VELOCITY: f64 = 0.5; // Upward velocity for instant surface bounce
+-    //             
+-    //             self.write_packet(&EntityVelocity {
+-    //                 entity_id: VarInt(self.entity_id),
+-    //                 velocity_x: (0.0 * 8000.0) as i16, // Keep horizontal motion
+-    //                 velocity_y: (LAVA_BOUNCE_VELOCITY * 8000.0) as i16, // Upward bounce
+-    //                 velocity_z: (0.0 * 8000.0) as i16, // Keep horizontal motion
+-    //             });
+-    //             
+-    //             self.lava_bounce_last_tick = current_tick;
+-    //             
+-    //         }
+-    //     }
+-    // }
+-    
+     pub fn collision_aabb(&self) -> AABB {
+@@ -747,13 +685,8 @@ impl Player {
+     pub fn open_ui(&mut self, ui: UI) {
++        let returned = self.current_ui == UI::Inventory && ui != UI::Inventory
++            && self.inventory.return_cursor();
+         self.current_ui = ui;
+-        // kind of temporary solution,
+-        // instead of just putting the item in an available slot if it is dragged
+-        if ui == UI::Inventory { 
+-            if let ItemSlot::Filled(item, _) = self.inventory.dragged_item { 
+-                self.write_packet(&SetSlot {
+-                    window_id: -1,
+-                    slot: 0,
+-                    item_stack: Some(item.get_item_stack()),
+-                })
+-            }
++        if returned {
++            self.save_layout();
++            self.sync_inventory();
+         }
 diff --git a/src/server/server.rs b/src/server/server.rs
-index 535152d..dc289fb 100644
+index 535152d..5703030 100644
 --- a/src/server/server.rs
 +++ b/src/server/server.rs
 @@ -5,3 +5,2 @@ use crate::net::internal_packets::{MainThreadMessage, NetworkThreadMessage};
  use crate::net::packets::packet::ProcessPacket;
 -use crate::net::packets::packet_serialize::PacketSerializable;
  use crate::net::protocol::play::clientbound::{AddEffect, CustomPayload, EntityProperties, JoinGame, PlayerAbilities, PlayerListHeaderFooter, PositionLook};
-@@ -48,2 +47,3 @@ pub struct Server {
+@@ -9,5 +8,4 @@ use crate::net::var_int::VarInt;
+ use crate::server::block::blocks::Blocks;
+-use crate::server::items::Item;
+ use crate::server::player::attribute::{Attribute, AttributeMap, AttributeModifier};
+-use crate::server::player::inventory::ItemSlot;
++use crate::server::player::inventory::Inventory;
+ use crate::server::player::player::Player;
+@@ -48,2 +46,3 @@ pub struct Server {
      /// a distinct server launch mode, not an in-game toggle available on a normal dungeon run.
 +    pub p3_mode: bool,
      pub practice_mode: bool,
-@@ -64,2 +64,3 @@ impl Server {
+@@ -64,2 +63,3 @@ impl Server {
              door_type_blocks,
 +            p3_mode: false,
              practice_mode: false,
-@@ -87,3 +88,3 @@ impl Server {
+@@ -87,3 +87,3 @@ impl Server {
                      use crate::net::protocol::play::clientbound::EntityVelocity;
 -                    use crate::net::var_int::VarInt;
 +
                      
-@@ -173,2 +174,19 @@ impl Server {
+@@ -173,2 +173,19 @@ impl Server {
  
 +                // Create one hidden team per connection, before any NPC spawns.
 +                // Re-entering a chunk must not issue another CREATE_TEAM.
@@ -4221,27 +4690,33 @@ index 535152d..dc289fb 100644
 +                }
 +
                  // Full chunk+entity resync around the player's current position - also reused
-@@ -196,2 +214,3 @@ impl Server {
+@@ -196,2 +213,3 @@ impl Server {
                  // (e.g. OdinClient's `LocationUtils`) depend on this line actually arriving.
 +                self.world.player_info.bind_local_skin(&player.profile);
                  player.write_packet(&self.world.player_info.new_packet());
-@@ -321,2 +340,3 @@ impl Server {
+@@ -235,20 +253,3 @@ impl Server {
+ 
+-                player.inventory.set_slot(ItemSlot::Filled(Item::AspectOfTheVoid, 1), 37);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::DiamondPickaxe, 1), 38);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::SpiritSceptre, 1), 39);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::EnderPearl, 16), 43);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::MagicalMap, 1), 44);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::Hyperion, 1), 36);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::TacticalInsertion, 16), 41);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::SuperboomTNT, 64), 40);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::GoldenAxe, 1), 13);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::Terminator, 1), 42);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::BonzoStaff, 1), 14);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::JerryChineGun, 1), 15);
+-                player.inventory.set_slot(ItemSlot::Filled(Item::VanillaChest, 64), 16);
+-                // Boots armor slot (5=helmet, 6=chestplate, 7=leggings, 8=boots) - was previously
+-                // only given via the `/depthstrider` testing command; now on by default so water
+-                // in the dungeon doesn't slow players down without them having to ask for it.
+-                player.inventory.set_slot(ItemSlot::Filled(Item::DepthStriderBoots, 1), 8);
+-
++                player.inventory = Inventory::load(&player.profile.username);
+                 player.sync_inventory();
+@@ -321,2 +322,3 @@ impl Server {
  
 +                if self.p3_mode { crate::dungeon::p3::drill::join(&mut player); }
                  self.world.players.insert(client_id, player);
-diff --git a/src/server/utils/player_list/mod.rs b/src/server/utils/player_list/mod.rs
-index 3faaebd..5866205 100644
---- a/src/server/utils/player_list/mod.rs
-+++ b/src/server/utils/player_list/mod.rs
-@@ -49,2 +49,11 @@ impl PlayerList {
- 
-+    // 1.8 looks up skins by UUID. Keep the sorted class-slot name for dungeon mods.
-+    pub fn bind_local_skin(&mut self, profile: &GameProfile) {
-+        if let Some(texture) = profile.properties.get("textures") {
-+            let slot = &mut self.lines[1].profile;
-+            slot.uuid = profile.uuid;
-+            slot.properties.insert("textures".into(), texture.clone());
-+        }
-+    }
-+
-     pub fn new_packet(&self) -> PlayerListItem {

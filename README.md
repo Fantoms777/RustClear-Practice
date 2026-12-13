@@ -50,6 +50,8 @@ Type `/help` for the current mode. Press **Tab** to complete room names and term
 
 **Room timer** — The clock starts when you move and stops when you reach your secret target.
 
+**Inventory** — Hotbar and inventory layouts save locally per username across all modes. Use `/resetinv` to restore the full kit and save the default layout.
+
 **Mining** — `/pickaxe new` removes eligible blocks for 10 seconds. Mining a 21st block restores the oldest one. Use `/pickaxe old` for instant restoration. Your choice is saved locally.
 
 **Practice limits** — Boss arenas support exploration and P3 drills. Full boss fights aren’t implemented. Crushers stay stationary.
