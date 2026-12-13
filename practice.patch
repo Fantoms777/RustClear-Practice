@@ -680,96 +680,6 @@ index 6d819d3..1c0f48a 100644
 +    }
 +}
 +impl ProcessPacket for ClientAbilities {}
-diff --git a/src/server/block/block_interact_action.rs b/src/server/block/block_interact_action.rs
-index 121bff4..e49c97e 100644
---- a/src/server/block/block_interact_action.rs
-+++ b/src/server/block/block_interact_action.rs
-@@ -2,11 +2,7 @@ use crate::dungeon::dungeon_state::DungeonState;
- use crate::dungeon::room::secrets::DungeonSecret;
--use crate::net::protocol::play::clientbound::{BlockAction, Chat, Particles, SoundEffect};
-+use crate::net::protocol::play::clientbound::{BlockAction, SoundEffect};
- use crate::server::block::block_position::BlockPos;
- use crate::server::block::blocks::Blocks;
--use crate::server::entity::entity::NoEntityImpl;
- use crate::server::entity::entity_metadata::{EntityMetadata, EntityVariant};
- use crate::server::player::player::Player;
--use crate::server::player::inventory::ItemSlot;
--use crate::server::utils::chat_component::chat_component_text::ChatComponentTextBuilder;
--use crate::server::utils::color::MCColors;
- use crate::server::utils::dvec3::DVec3;
-@@ -21,3 +17,3 @@ use crate::server::world::tactical_insertion::TacticalInsertionMarker;
- 
--#[derive(Debug)]
-+#[derive(Debug, Clone)]
- pub enum BlockInteractAction {
-@@ -199,16 +195,5 @@ impl BlockInteractAction {
-                 // Check if this chest is locked
--                let is_locked = {
--                    let dungeon = &player.server_mut().dungeon;
--                    dungeon.locked_chests.get(block_pos)
--                        .map(|chest_state| chest_state.locked)
--                        .unwrap_or(false)
--                };
--                if is_locked {
--                    // Chest is locked - send red message and cancel opening
--                    player.write_packet(&Chat {
--                        component: ChatComponentTextBuilder::new("That chest is locked!")
--                            .color(MCColors::Red)
--                            .build(),
--                        chat_type: 0,
--                    });
-+                if let Some(lock) = player.server_mut().dungeon.locked_chests.get(block_pos).filter(|l| l.locked) {
-+                    let q = lock.lever_world_pos;
-+                    player.send_message(&format!("§cChest locked. §eLever at §f{} {} {}", q.x,q.y,q.z));
-                     return;
-@@ -590,19 +575,12 @@ impl BlockInteractAction {
-             Self::Lever => {
--                // Check if this lever unlocks any chests and unlock them
--                {
--                    let dungeon = &mut player.server_mut().dungeon;
--                    if let Some(chest_positions) = dungeon.lever_to_chests.get(block_pos) {
--                        // Unlock all chests linked to this lever
--                        for chest_pos in chest_positions {
--                            if let Some(chest_state) = dungeon.locked_chests.get_mut(chest_pos) {
--                                if chest_state.locked {
--                                    // Unlock the chest
--                                    chest_state.locked = false;
--                                }
--                                // If already unlocked, do nothing (as per requirements)
--                            }
--                        }
-+                // The lock itself is authoritative, even if a reverse lookup is missing.
-+                let mut unlocked = false;
-+                for lock in player.server_mut().dungeon.locked_chests.values_mut() {
-+                    if lock.lever_world_pos == *block_pos && lock.locked {
-+                        lock.locked = false;
-+                        unlocked = true;
-                     }
-                 }
--                
-+                if unlocked { player.send_message("§aChest unlocked!"); }
-+
-                 let world = &mut player.server_mut().world;
-@@ -693,2 +671,9 @@ impl BlockInteractAction {
-                 } else {
-+                    if let Blocks::Lever { orientation, powered } = world.get_block_at(block_pos.x,block_pos.y,block_pos.z) {
-+                        let flipped = Blocks::Lever { orientation, powered: !powered };
-+                        world.set_block_at(flipped,block_pos.x,block_pos.y,block_pos.z);
-+                        player.write_packet(&crate::net::protocol::play::clientbound::BlockChange {
-+                            block_pos:*block_pos, block_state:flipped.get_block_state_id()
-+                        });
-+                    }
-                     // Try to activate lever with falling blocks system
-@@ -823,4 +808,7 @@ impl BlockInteractAction {
-                         
--                        // Send already used message
--                        player.send_message("§cThis lever has already been used.");
-+                        if unlocked {
-+                            world.interactable_blocks.remove(block_pos);
-+                        } else {
-+                            player.send_message("§cThis lever has already been used.");
-+                        }
-                     }
 diff --git a/src/server/commands/impl/p3.rs b/src/server/commands/impl/p3.rs
 deleted file mode 100644
 index f0f8aff..0000000
@@ -1150,19 +1060,6 @@ index 56e4530..1b4827d 100644
 -use crate::server::entity::entity::{Entity, EntityImpl, EntityId};
 +use crate::server::entity::entity::{Entity, EntityImpl};
  use crate::server::entity::entity_metadata::{EntityMetadata, EntityVariant};
-diff --git a/src/server/entity/dungeon_mobs/ai/combat.rs b/src/server/entity/dungeon_mobs/ai/combat.rs
-index d526f74..aa88a13 100644
---- a/src/server/entity/dungeon_mobs/ai/combat.rs
-+++ b/src/server/entity/dungeon_mobs/ai/combat.rs
-@@ -183,2 +183,3 @@ fn strip_next_king_midas_armor_piece(world: &mut World, entity_id: EntityId, hit
- pub fn kill_mob(world: &mut World, entity_id: EntityId) {
-+    if world.entities_for_removal.contains(&entity_id) { return; }
-     let Some((entity, _)) = world.entities.get(&entity_id) else { return };
-@@ -225,3 +226,3 @@ pub fn kill_mob(world: &mut World, entity_id: EntityId) {
-             room.starred_mobs_remaining = room.starred_mobs_remaining.saturating_sub(1);
--            if room.starred_mobs_remaining == 0 {
-+            if room.combat_complete() {
-                 dungeon.update_map_for_room(room_index);
 diff --git a/src/server/entity/dungeon_mobs/ai/mod.rs b/src/server/entity/dungeon_mobs/ai/mod.rs
 index 548ebe4..c374fc4 100644
 --- a/src/server/entity/dungeon_mobs/ai/mod.rs
@@ -4720,3 +4617,227 @@ index 535152d..5703030 100644
  
 +                if self.p3_mode { crate::dungeon::p3::drill::join(&mut player); }
                  self.world.players.insert(client_id, player);
+diff --git a/src/server/block/block_interact_action.rs b/src/server/block/block_interact_action.rs
+index 121bff4..0af3a9b 100644
+--- a/src/server/block/block_interact_action.rs
++++ b/src/server/block/block_interact_action.rs
+@@ -2,11 +2,7 @@ use crate::dungeon::dungeon_state::DungeonState;
+ use crate::dungeon::room::secrets::DungeonSecret;
+-use crate::net::protocol::play::clientbound::{BlockAction, Chat, Particles, SoundEffect};
++use crate::net::protocol::play::clientbound::{BlockAction, SoundEffect};
+ use crate::server::block::block_position::BlockPos;
+ use crate::server::block::blocks::Blocks;
+-use crate::server::entity::entity::NoEntityImpl;
+ use crate::server::entity::entity_metadata::{EntityMetadata, EntityVariant};
+ use crate::server::player::player::Player;
+-use crate::server::player::inventory::ItemSlot;
+-use crate::server::utils::chat_component::chat_component_text::ChatComponentTextBuilder;
+-use crate::server::utils::color::MCColors;
+ use crate::server::utils::dvec3::DVec3;
+@@ -21,3 +17,3 @@ use crate::server::world::tactical_insertion::TacticalInsertionMarker;
+ 
+-#[derive(Debug)]
++#[derive(Debug, Clone)]
+ pub enum BlockInteractAction {
+@@ -199,16 +195,4 @@ impl BlockInteractAction {
+                 // Check if this chest is locked
+-                let is_locked = {
+-                    let dungeon = &player.server_mut().dungeon;
+-                    dungeon.locked_chests.get(block_pos)
+-                        .map(|chest_state| chest_state.locked)
+-                        .unwrap_or(false)
+-                };
+-                if is_locked {
+-                    // Chest is locked - send red message and cancel opening
+-                    player.write_packet(&Chat {
+-                        component: ChatComponentTextBuilder::new("That chest is locked!")
+-                            .color(MCColors::Red)
+-                            .build(),
+-                        chat_type: 0,
+-                    });
++                if player.server_mut().dungeon.locked_chests.get(block_pos).is_some_and(|lock| lock.locked) {
++                    player.send_message("§cChest locked.");
+                     return;
+@@ -590,19 +574,12 @@ impl BlockInteractAction {
+             Self::Lever => {
+-                // Check if this lever unlocks any chests and unlock them
+-                {
+-                    let dungeon = &mut player.server_mut().dungeon;
+-                    if let Some(chest_positions) = dungeon.lever_to_chests.get(block_pos) {
+-                        // Unlock all chests linked to this lever
+-                        for chest_pos in chest_positions {
+-                            if let Some(chest_state) = dungeon.locked_chests.get_mut(chest_pos) {
+-                                if chest_state.locked {
+-                                    // Unlock the chest
+-                                    chest_state.locked = false;
+-                                }
+-                                // If already unlocked, do nothing (as per requirements)
+-                            }
+-                        }
++                // The lock itself is authoritative, even if a reverse lookup is missing.
++                let mut unlocked = false;
++                for lock in player.server_mut().dungeon.locked_chests.values_mut() {
++                    if lock.lever_world_pos == *block_pos && lock.locked {
++                        lock.locked = false;
++                        unlocked = true;
+                     }
+                 }
+-                
++                if unlocked { player.send_message("§aChest unlocked!"); }
++
+                 let world = &mut player.server_mut().world;
+@@ -693,2 +670,9 @@ impl BlockInteractAction {
+                 } else {
++                    if let Blocks::Lever { orientation, powered } = world.get_block_at(block_pos.x,block_pos.y,block_pos.z) {
++                        let flipped = Blocks::Lever { orientation, powered: !powered };
++                        world.set_block_at(flipped,block_pos.x,block_pos.y,block_pos.z);
++                        player.write_packet(&crate::net::protocol::play::clientbound::BlockChange {
++                            block_pos:*block_pos, block_state:flipped.get_block_state_id()
++                        });
++                    }
+                     // Try to activate lever with falling blocks system
+@@ -823,4 +807,7 @@ impl BlockInteractAction {
+                         
+-                        // Send already used message
+-                        player.send_message("§cThis lever has already been used.");
++                        if unlocked {
++                            world.interactable_blocks.remove(block_pos);
++                        } else {
++                            player.send_message("§cThis lever has already been used.");
++                        }
+                     }
+diff --git a/src/server/entity/dungeon_mobs/ai/combat.rs b/src/server/entity/dungeon_mobs/ai/combat.rs
+index d526f74..ef171b1 100644
+--- a/src/server/entity/dungeon_mobs/ai/combat.rs
++++ b/src/server/entity/dungeon_mobs/ai/combat.rs
+@@ -183,2 +183,3 @@ fn strip_next_king_midas_armor_piece(world: &mut World, entity_id: EntityId, hit
+ pub fn kill_mob(world: &mut World, entity_id: EntityId) {
++    if world.entities_for_removal.contains(&entity_id) { return; }
+     let Some((entity, _)) = world.entities.get(&entity_id) else { return };
+@@ -207,3 +208,9 @@ pub fn kill_mob(world: &mut World, entity_id: EntityId) {
+         spawn_mimic_kill_decoy(world, pos);
+-        world.server_mut().dungeon.record_mimic_killed();
++        // Odin 1.3.6 reads mimic credit from a party-style chat line.
++        if !world.server_mut().dungeon.score.mimic_killed {
++            world.server_mut().dungeon.record_mimic_killed();
++            for player in world.players.values_mut() {
++                player.send_message("§9Party > §bRustClear§f: Mimic killed!");
++            }
++        }
+     }
+@@ -225,3 +232,3 @@ pub fn kill_mob(world: &mut World, entity_id: EntityId) {
+             room.starred_mobs_remaining = room.starred_mobs_remaining.saturating_sub(1);
+-            if room.starred_mobs_remaining == 0 {
++            if room.combat_complete() {
+                 dungeon.update_map_for_room(room_index);
+diff --git a/src/server/player/scoreboard.rs b/src/server/player/scoreboard.rs
+index bb04ccd..9ef72e1 100644
+--- a/src/server/player/scoreboard.rs
++++ b/src/server/player/scoreboard.rs
+@@ -196,20 +196,53 @@ fn hide_name(key: &str) -> SizedString<40> {
+ fn split_string(string: &SizedString<32>) -> (SizedString<16>, SizedString<16>) {
+-    let mut first_half = String::with_capacity(16);
+-    let mut second_half = String::with_capacity(16);
+-    let mut last_char = None;
+-    let mut last_color_code = None;
+-    for (i, c) in string.chars().enumerate() {
+-        if i < 16 {
+-            if last_char == Some('§') {
+-                last_color_code = Some(c);
++    // Minecraft inserts the invisible team member between these fields. Never
++    // separate a formatting marker from its code at the 16-character boundary.
++    let mut prefix: String = string.chars().take(16).collect();
++    if prefix.ends_with('§') {
++        prefix.pop();
++    }
++    let rest = &string[prefix.len()..];
++    let mut suffix = String::new();
++    if !rest.is_empty() && !rest.starts_with('§') && rest.chars().count() <= 14 {
++        if let Some(code) = prefix.rsplit_once('§').and_then(|(_, tail)| tail.chars().next()) {
++            suffix.push('§');
++            suffix.push(code);
++        }
++    }
++    suffix.extend(rest.chars().take(16 - suffix.chars().count()));
++    if suffix.ends_with('§') {
++        suffix.pop();
++    }
++    (prefix.into(), suffix.into())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn visible(text: &str) -> String {
++        let mut chars = text.chars();
++        let mut result = String::new();
++        while let Some(c) = chars.next() {
++            if c == '§' {
++                assert!("0123456789abcdefklmnor".contains(chars.next().unwrap()));
++            } else {
++                result.push(c);
+             }
+-            last_char = Some(c);
+-            first_half.push(c);
+-        } else {
+-            if let Some(last_code) = last_color_code {
+-                second_half.push('§');
+-                second_half.push(last_code);
+-                last_color_code = None;
++        }
++        result
++    }
++
++    #[test]
++    fn odin_reads_clear_progress_across_team_boundaries() {
++        for percent in 0..=100 {
++            for rooms in [0, 1, 9, 10, 16, 36] {
++                let text = format!("Cleared: §c{percent}% §8({rooms})");
++                let (prefix, suffix) = split_string(&text.into());
++                let expected = format!("Cleared: {percent}% ({rooms})");
++                // Odin reads the packet fields directly. Minecraft also draws the hidden member.
++                assert_eq!(visible(&format!("{}{}", prefix.as_str(), suffix.as_str())), expected);
++                assert_eq!(visible(&format!("{}{}{}", prefix.as_str(), hide_name("9").as_str(), suffix.as_str())), expected);
++                assert!(!prefix.ends_with('§'));
++                assert!(prefix.chars().count() <= 16 && suffix.chars().count() <= 16);
+             }
+-            second_half.push(c);
+         }
+@@ -217,26 +250,11 @@ fn split_string(string: &SizedString<32>) -> (SizedString<16>, SizedString<16>)
+ 
+-    (first_half.into(), second_half.into())
++    #[test]
++    fn preserve_long_lines_and_continue_color_when_space_allows() {
++        let (prefix, suffix) = split_string(&"§a1234567890123456".into());
++        assert_eq!(prefix.as_str(), "§a12345678901234");
++        assert_eq!(suffix.as_str(), "§a56");
++        let text = "§a123456789012345678901234567890";
++        let (prefix, suffix) = split_string(&text.into());
++        assert_eq!(format!("{}{}", prefix.as_str(), suffix.as_str()), text);
++    }
+ }
+-
+-// fn first_half(string: &SizedString<32>) -> SizedString<16> {
+-//     string.chars().take(16).collect::<String>().into()
+-// }
+-// 
+-// pub fn second_half(string: &SizedString<32>) -> SizedString<16> {
+-//     // this kind of hurts me but im too lazy to try to optimize this
+-//     let mut result = string.chars().skip(16).collect::<String>();
+-//     if let Some(c) = get_last_color_code(&first_half(string)) {
+-//         result = format!("§{}{}", c, result)
+-//     }
+-//     result.into()
+-// }
+-
+-// fn get_last_color_code(string: &SizedString<16>) -> Option<char> {
+-//     let mut chars = string.chars().rev().peekable();
+-//     while let Some(c) = chars.next() {
+-//         if c != '§' && chars.peek() == Some(&'§') {
+-//             return Some(c)
+-//         }
+-//     }
+-//     None
+-// }
+\ No newline at end of file
