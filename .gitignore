@@ -1,0 +1,6 @@
+/server/
+/data/
+/client/build/
+*.jar
+*.log
+.DS_Store
