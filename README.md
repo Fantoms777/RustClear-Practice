@@ -1,69 +1,97 @@
 # RustClear Practice
 
-Practice Catacombs clears, timed secret routes and Goldor’s P3 on a local **Minecraft Java 1.8.9** server. Add the [Forge corner map](#optional-corner-map) for an in-game overlay.
+A local **Minecraft Java 1.8.9** server for Catacombs clears, timed secret routes and Goldor’s P3. Play with a vanilla client or add the [Forge corner map](#corner-map).
 
-**[Download ZIP](https://github.com/thesmir/RustClear-Practice/archive/refs/heads/main.zip)** · [Setup](#setup) · [Launch modes](#launch-modes) · [Commands](#commands)
+[Download ZIP](https://github.com/thesmir/RustClear-Practice/archive/refs/heads/main.zip) · [Commands](#commands) · [Updates](#updates) · [Troubleshooting](#troubleshooting)
 
-## Setup
+## First run
 
-Extract the ZIP and open the folder containing `setup.sh`. Install the tools for your platform, then run `bash setup.sh` **once** in that folder.
+1. Install [stable Rust](https://rustup.rs/) and the tools for your platform.
+2. Extract the ZIP. Open the folder containing `setup.sh`.
+3. Start a mode from the table below. The first launch downloads the source and rooms, then builds an optimized server. Allow several minutes. Later launches use the existing executable.
+4. When the server is listening, open **Multiplayer → Direct Connect** and join **`127.0.0.1:4972`**. Keep the terminal open.
 
-| Platform | Requirements | Where to run setup |
-| --- | --- | --- |
-| Windows 10/11 (experimental) | [Git for Windows](https://gitforwindows.org/), [Rust](https://rustup.rs/) with MSVC, Visual Studio C++ Build Tools and Windows SDK | Right-click the folder and choose **Open Git Bash here** |
-| macOS / Linux | Git, Bash, [Rust](https://rustup.rs/) and a system linker | Terminal |
+| Platform | Required tools |
+| --- | --- |
+| macOS | Xcode Command Line Tools (`xcode-select --install`) |
+| Linux | Git, Bash and a C linker. On Debian or Ubuntu, install `git` and `build-essential`. |
+| Windows 10/11 · experimental | [Git for Windows](https://gitforwindows.org/), Rust MSVC and Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK |
 
-Setup downloads [Smalldungeons](https://github.com/Moo-ody/Smalldungeons/tree/833946a55ee7de0b367b45855968f3edb42ede83) by Moo-ody and its [room data](https://github.com/Moo-ody/Evensmallerdungeonsdata), applies the practice patch and builds the server. Wait for Cargo to finish.
+### Launch modes
 
-## Launch modes
+Run from the project folder. On Windows, double-click **RustClear.cmd** for a clear or use PowerShell for any mode.
 
-- **Windows** — Open PowerShell in the project folder, or double-click **RustClear.cmd** for a dungeon clear.
-- **macOS / Linux** — Open Terminal in the project folder and run `cd server` first.
+| Mode | macOS / Linux | Windows | In Minecraft |
+| --- | --- | --- | --- |
+| Dungeon clear | `bash run.sh` | `.\RustClear.cmd` | Talk to Mort or type `/mort` |
+| Secret routes | `bash run.sh practice` | `.\RustClear.cmd practice` | Try `/practice Market random 1` |
+| Boss practice | `bash run.sh p3` | `.\RustClear.cmd p3` | Use `/p3` or `/boss p1` |
 
-Choose one mode.
-
-| Mode | Windows · PowerShell | macOS / Linux · Terminal |
-| --- | --- | --- |
-| Dungeon clear | `.\RustClear.cmd` | `./target/release/RustClear` |
-| Single room | `.\RustClear.cmd practice` | `./target/release/RustClear practice` |
-| Goldor P3 | `.\RustClear.cmd p3` | `./target/release/RustClear p3` |
-
-In Minecraft, choose **Multiplayer → Direct Connect**, enter **`localhost:4972`** and join. Keep the server window open. To switch modes, stop the server with **Ctrl+C**, launch another mode and reconnect.
+Press **Ctrl+C** to stop. To switch modes, start the next mode and reconnect.
 
 ## Commands
 
-Type `/help` for the current mode. Press **Tab** to complete room names and terminal types.
+Type `/help` for the current mode. Use **Tab** to complete room names and terminal types.
 
-| Mode | Command | What it does |
-| --- | --- | --- |
-| Clear | `/mort` | Open the ready menu |
-| Clear | `/newrun` | Open the party menu, then click the head for a fresh run |
-| Clear | `/dscore show` | Show the score breakdown |
-| Clear | `/term <type>` | Practice a terminal |
-| Room | `/practice <room> <door> <secrets>` | Choose an entrance and a secret target. Use `random` for any available door |
-| Room | `/rs` | Restart from the same entrance |
-| P3 | `/p3` · `/p3 retry` | Start the full route or retry your drill |
-| P3 | `/p3 s1` through `/p3 s4` | Practice one section |
-| P3 | `/p3 next` · `/p3 device` | Jump to the next station or the device |
-| P3 | `/p3 simon` · `/p3 lamps` · `/p3 align` · `/p3 targets` | Practice a specific device |
-| P3 | `/boss p1` through `/boss p4` | Explore a boss arena |
+### Dungeon clear
 
-**Room timer** — The clock starts when you move and stops when you reach your secret target.
+| Command | Action |
+| --- | --- |
+| `/mort` | Open the ready menu |
+| `/newrun` | Click the head in the party menu to generate a new dungeon |
+| `/dscore show` | Show the score breakdown |
+| `/term <type>` | Practice a terminal |
+| `/depthstrider` | Equip swimming boots |
 
-**Inventory** — Hotbar and inventory layouts save locally per username across all modes. Use `/resetinv` to restore the full kit and save the default layout.
+### Secret routes
 
-**Mining** — `/pickaxe new` removes eligible blocks for 10 seconds. Mining a 21st block restores the oldest one. Use `/pickaxe old` for instant restoration. Your choice is saved locally.
+Use `/practice <room> <door> <secrets>`. Choose `north`, `east`, `south`, `west` or `random`. The timer starts when you move and ends at your secret target. Use `/rs` to retry from the same entrance.
 
-**Practice limits** — Boss arenas support exploration and P3 drills. Full boss fights aren’t implemented. Crushers stay stationary.
+### Boss practice
 
-**Appearance** — Everyone keeps their username and shares the featured skin and cape. The server checks Mojang at startup using curl and falls back to the offline appearance if the lookup fails.
+Explore the four arenas and practice P3 mechanics. Full boss fights are outside the current scope.
 
-## Optional corner map
+| Command | Action |
+| --- | --- |
+| `/boss p1` through `/boss p4` | Visit Maxor, Storm, Goldor or Necron |
+| `/fly` · `/fly on` · `/fly off` | Toggle flight or set it explicitly. Flight starts off and resets on reconnect. |
+| `/p3` · `/p3 retry` | Start the full route or retry your drill |
+| `/p3 s1` through `/p3 s4` | Practice one section |
+| `/p3 next` · `/p3 device` | Jump to the next station or device |
+| `/p3 simon` · `/p3 lamps` · `/p3 align` · `/p3 targets` | Practice one device |
 
-With JDK 17 installed, run this from the project folder in Terminal or Git Bash. Replace both paths with your Forge 1.8.9 and LWJGL 2 JARs.
+### Player settings
+
+- **Inventory** saves locally per username. `/resetinv` restores the full kit and resets the layout.
+- **Mining** uses `/pickaxe new` for temporary openings and `/pickaxe old` for instant restoration. Up to 20 blocks stay open for 10 seconds. Protected blocks stay intact. Crushers remain stationary.
+- **Appearance** keeps your username and uses a shared featured skin and cape. The server checks Mojang at startup using curl and falls back to the offline appearance if unavailable.
+
+## Updates
+
+Stop the server first. For a Git checkout, run `git pull --ff-only`. For a ZIP install, extract the new ZIP separately and copy its contents into the existing project folder, keeping `server/` in place.
+
+Run `bash setup.sh --update` in Terminal or Git Bash. Setup builds separately, copies `server/config/` and keeps the previous server under `server-backup.*/server/`. Custom source edits stay in the backup. To roll back, move the new server aside and move the backup’s server folder back into place.
+
+## Corner map
+
+Optional for **Forge 1.8.9**. With JDK 17 or newer, run this from the project folder in Terminal or Git Bash. Supply the actual Forge and LWJGL 2 JAR paths.
 
 ```sh
 bash client/build.sh "/path/to/forge.jar" "/path/to/lwjgl.jar"
 ```
 
-Close Minecraft, copy `client/RustClearCorner.jar` into your Forge instance’s `mods` folder and relaunch. Use **Shift + [** to shrink the map and **Shift + ]** to enlarge it. Compatible Odin versions can show map info underneath.
+Close Minecraft, copy `client/RustClearCorner.jar` into the instance’s `mods` folder and relaunch. Join using `127.0.0.1:4972` or `localhost:4972`. Resize with **Shift + [** and **Shift + ]**. Compatible Odin versions can display map info underneath.
+
+## Troubleshooting
+
+| Symptom | What to do |
+| --- | --- |
+| Rust or Git missing | Reopen Terminal or Git Bash and run `bash setup.sh --check`. If rustup has no default, run `rustup default stable`. |
+| Windows cannot find Bash | Open Git Bash in the project folder and run `bash run.sh`. |
+| First build interrupted | Run the same launcher again. If an older server exists, follow [Updates](#updates). |
+| Address already in use | Stop the other RustClear process with **Ctrl+C**. |
+| Odin skips a repeated puzzle after `/newrun` | Disconnect and rejoin to reset client-side solver state. |
+
+## Building and testing
+
+`bash setup.sh` builds without launching. `bash setup.sh --test` runs the Rust tests serially. The build applies `practice.patch` to [Moo-ody’s Smalldungeons](https://github.com/Moo-ody/Smalldungeons/tree/833946a55ee7de0b367b45855968f3edb42ede83) and embeds [the matching room data](https://github.com/Moo-ody/Evensmallerdungeonsdata/tree/f38c53b9e1f9fa1a0153aa499d25c283ac1bbfe0). Both revisions are pinned in `setup.sh`. Cargo uses the locked dependencies and release profile.

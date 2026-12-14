@@ -4,3 +4,6 @@
 *.jar
 *.log
 .DS_Store
+/.rustclear-build.*/
+/server-backup.*/
+/client/build.*/
