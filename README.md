@@ -9,7 +9,7 @@ A local **Minecraft Java 1.8.9** server for Catacombs clears, timed secret route
 1. Install [stable Rust](https://rustup.rs/) and the tools for your platform.
 2. Extract the ZIP. Open the folder containing `setup.sh`.
 3. Start a mode from the table below. The first launch downloads the source and rooms, then builds an optimized server. Allow several minutes. Later launches use the existing executable.
-4. When the server is listening, open **Multiplayer → Direct Connect** and join **`127.0.0.1:4972`**. Keep the terminal open.
+4. When the server is listening, open **Multiplayer → Add Server** and join **`127.0.0.1:4972`**. Keep the terminal open.
 
 | Platform | Required tools |
 | --- | --- |
@@ -30,6 +30,8 @@ Run from the project folder. On Windows, double-click **RustClear.cmd** for a cl
 Press **Ctrl+C** to stop. To switch modes, start the next mode and reconnect.
 
 ## Commands
+
+Use `/restart` for a fresh session in the same launch mode. You’ll disconnect once. Double-click your saved server in Multiplayer to rejoin. The terminal stays open. Use `/stop` to shut down. Both commands require you to be the only player online.
 
 Type `/help` for the current mode. Use **Tab** to complete room names and terminal types.
 
@@ -90,7 +92,7 @@ Close Minecraft, copy `client/RustClearCorner.jar` into the instance’s `mods` 
 | Windows cannot find Bash | Open Git Bash in the project folder and run `bash run.sh`. |
 | First build interrupted | Run the same launcher again. If an older server exists, follow [Updates](#updates). |
 | Address already in use | Stop the other RustClear process with **Ctrl+C**. |
-| Odin skips a repeated puzzle after `/newrun` | Disconnect and rejoin to reset client-side solver state. |
+| Odin skips a puzzle or the map disappears after `/newrun` | Try reconnecting first. For a fresh run, use `/restart` and rejoin. |
 
 ## Building and testing
 

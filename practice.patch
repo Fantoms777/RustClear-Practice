@@ -2595,10 +2595,10 @@ index 3faaebd..5866205 100644
      pub fn new_packet(&self) -> PlayerListItem {
 diff --git a/src/server/commands/impl/help.rs b/src/server/commands/impl/help.rs
 new file mode 100644
-index 0000000..832eaba
+index 0000000..a75cdc1
 --- /dev/null
 +++ b/src/server/commands/impl/help.rs
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,64 @@
 +use crate::server::commands::{argument::Argument, command::CommandMetadata, outcome::Outcome};
 +use crate::server::player::player::Player;
 +use crate::server::world::World;
@@ -2654,6 +2654,7 @@ index 0000000..832eaba
 +        }
 +        player.send_message("§b/pickaxe [old|new] §7Check or change mining mode");
 +        player.send_message("§b/resetinv §7Restore all items and reset the saved layout");
++        player.send_message("§b/restart §7Fresh session (rejoin)  §b/stop §7Shut down server");
 +        player.send_message("§b/help debug §7More commands");
 +        Ok(Outcome::Success)
 +    }
@@ -2663,20 +2664,21 @@ index 0000000..832eaba
 +    }
 +}
 diff --git a/src/server/commands/impl/mod.rs b/src/server/commands/impl/mod.rs
-index 50d7bdf..c011087 100644
+index 50d7bdf..550e5e7 100644
 --- a/src/server/commands/impl/mod.rs
 +++ b/src/server/commands/impl/mod.rs
-@@ -1 +1,3 @@
+@@ -1 +1,4 @@
++pub mod session;
 +pub mod fly;
 +pub mod help;
  pub mod cnc;
-@@ -5,4 +7,3 @@ pub mod locraw;
+@@ -5,4 +8,3 @@ pub mod locraw;
  pub mod mort;
 -pub mod p3;
 -pub mod p3s;
 +pub mod pickaxe;
  pub mod practice;
-@@ -10 +11,3 @@ pub mod restart_room;
+@@ -10 +12,3 @@ pub mod restart_room;
  pub(crate) mod term;
 +
 +pub mod resetinv;
@@ -2843,36 +2845,39 @@ index 0000000..2fd6ba9
 +    }
 +}
 diff --git a/src/server/commands/mod.rs b/src/server/commands/mod.rs
-index ce2c472..2057523 100644
+index ce2c472..2c176c9 100644
 --- a/src/server/commands/mod.rs
 +++ b/src/server/commands/mod.rs
-@@ -1 +1,4 @@
+@@ -1 +1,5 @@
++use r#impl::session::{Restart, Stop};
 +use r#impl::fly::Fly;
 +use r#impl::help::Help;
 +use r#impl::resetinv::ResetInv;
  use crate::server::commands::argument::Argument;
-@@ -8,4 +11,4 @@ use crate::server::commands::r#impl::locraw::Locraw;
+@@ -8,4 +12,4 @@ use crate::server::commands::r#impl::locraw::Locraw;
  use crate::server::commands::r#impl::mort::Mort;
 -// use crate::server::commands::r#impl::p3::P3;
 -// use crate::server::commands::r#impl::p3s::P3S;
 +use r#impl::pickaxe::Pickaxe;
 +pub use r#impl::pickaxe::PickaxeMode;
  use crate::server::commands::r#impl::practice::Practice;
-@@ -25,3 +28,7 @@ mod outcome;
+@@ -25,3 +29,9 @@ mod outcome;
  crate::command_registry! {
 +    Help,
++    Restart,
++    Stop,
 +    Fly,
 +    ResetInv,
      Mort,
 +    Pickaxe,
      Locraw,
-@@ -43,2 +50,10 @@ impl Command {
+@@ -43,2 +53,10 @@ impl Command {
  
 +        if matches!(parts[0], "p3" | "boss") {
 +            crate::dungeon::p3::drill::command(player,parts[0],parts.get(1).copied().unwrap_or(""));
 +            return Ok(());
 +        }
-+        if player.p3.is_some() && !matches!(parts[0], "help" | "locraw" | "pickaxe" | "resetinv" | "fly") {
++        if player.p3.is_some() && !matches!(parts[0], "help" | "locraw" | "pickaxe" | "resetinv" | "fly" | "restart" | "stop") {
 +            player.send_message("§eP3 practice mode. Use /p3 help.");
 +            return Ok(());
 +        }
@@ -4973,7 +4978,7 @@ index 7d010af..bee5745 100644
 -    // `/practice`-teleported rooms, Blaze most of all).
      player.server_teleport(pos, yaw, pitch, 0);
 diff --git a/src/main.rs b/src/main.rs
-index d9c9921..3effe9b 100644
+index d9c9921..cd14a7e 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -7,3 +7,3 @@ mod utils;
@@ -5134,7 +5139,31 @@ index d9c9921..3effe9b 100644
 +    })?;
 +    crate::net::protocol::login::serverbound::load_skin();
      let (network_tx, network_rx) = unbounded_channel::<NetworkThreadMessage>();
-@@ -580,4 +539,7 @@ async fn main() -> Result<()> {
+@@ -567,2 +526,23 @@ async fn main() -> Result<()> {
+ 
++    // Keep the listener and parsed templates alive across fresh game sessions.
++    tokio::spawn(run_network_thread(listener, network_rx, network_tx.clone(), main_tx));
++    let mut templates = (room_data_storage, door_type_blocks);
++    while let Some(reusable) = run_session(&args, network_tx.clone(), &mut main_rx, templates).await? {
++        templates = reusable;
++    }
++    Ok(())
++}
++
++type Templates = (
++    DeterministicHashMap<usize, RoomData>,
++    HashMap<DoorType, Vec<Vec<Blocks>>>,
++);
++
++async fn run_session(
++    args: &[String],
++    network_tx: tokio::sync::mpsc::UnboundedSender<NetworkThreadMessage>,
++    main_rx: &mut tokio::sync::mpsc::UnboundedReceiver<MainThreadMessage>,
++    (room_data_storage, door_type_blocks): Templates,
++) -> Result<Option<Templates>> {
++    use crate::server::world::SessionEnd;
+     let dungeon_strings = include_str!("dungeon_storage/dungeons.txt")
+@@ -580,4 +560,7 @@ async fn main() -> Result<()> {
  
 -    let dungeon = if practice_mode {
 -        println!("Launching in PRACTICE mode - use /practice <room> <door> in-game to load a room.");
@@ -5144,7 +5173,7 @@ index d9c9921..3effe9b 100644
 +    } else if practice_mode {
 +        println!("Room practice: /practice <room> <door> <secrets>. Use Tab to list rooms.");
          Dungeon::from_layout(Vec::new(), Vec::new())?
-@@ -617,93 +579,10 @@ async fn main() -> Result<()> {
+@@ -617,93 +600,10 @@ async fn main() -> Result<()> {
      let mut tick_interval = tokio::time::interval(Duration::from_millis(50));
 -    tokio::spawn(run_network_thread(
 -        network_rx,
@@ -5244,21 +5273,53 @@ index d9c9921..3effe9b 100644
 +    }
 +    // Initial terrain arrives via the join snapshot, not individual block edits.
 +    server.world.chunk_grid.finish_tick();
-+    tokio::spawn(run_network_thread(listener, network_rx, server.network_tx.clone(), main_tx));
++
  
-@@ -911,4 +790,2 @@ async fn main() -> Result<()> {
+@@ -731,2 +631,31 @@ async fn main() -> Result<()> {
+             server.process_event(message).unwrap_or_else(|err| eprintln!("Error processing event: {err}"));
++            if let Some(action) = server.world.session_end.take() {
++                let reason = match action {
++                    SessionEnd::Restart => "RustClear restarted. Rejoin from Multiplayer for a fresh session.",
++                    SessionEnd::Stop => "RustClear stopped.",
++                };
++                for (&client_id, player) in &mut server.world.players {
++                    player.write_packet(&clientbound::Disconnect {
++                        reason: ChatComponentTextBuilder::new(reason).build(),
++                    });
++                    player.flush_packets();
++                    server.network_tx.send(NetworkThreadMessage::DisconnectClient { client_id })?;
++                }
++                if action == SessionEnd::Restart {
++                    println!("Restarting RustClear...");
++                    return Ok(Some((server.room_data_storage, server.door_type_blocks)));
++                }
++                // Give the network worker time to deliver the final message before Tokio exits.
++                let _ = tokio::time::timeout(Duration::from_secs(2), async {
++                    while let Some(message) = main_rx.recv().await {
++                        if let MainThreadMessage::ClientDisconnected { client_id } = message {
++                            if server.world.players.contains_key(&client_id) {
++                                break;
++                            }
++                        }
++                    }
++                }).await;
++                println!("RustClear stopped.");
++                return Ok(None);
++            }
+         }
+@@ -911,4 +840,2 @@ async fn main() -> Result<()> {
  
 -        // this needs to be changed to work with loaded chunks, tracking last sent data per player (maybe), etc.
 -        // also needs to actually be in a vanilla adjacent way.
          for player in server.world.players.values_mut() {
-@@ -921,4 +798,4 @@ async fn main() -> Result<()> {
+@@ -921,4 +848,4 @@ async fn main() -> Result<()> {
  
 -            // Send action bar every 5 ticks
 -            if player.ticks_existed % 5 == 0 {
 +            if player.p3.is_some() { crate::dungeon::p3::drill::tick(player); }
 +            else if player.ticks_existed % 5 == 0 {
                  let stats = &player.dungeon_stats;
-@@ -992,81 +869,4 @@ async fn main() -> Result<()> {
+@@ -992,81 +919,4 @@ async fn main() -> Result<()> {
  
 -            let chunk_x = (player.position.x.floor() as i32) >> 4;
 -            let chunk_z = (player.position.z.floor() as i32) >> 4;
@@ -5342,21 +5403,21 @@ index d9c9921..3effe9b 100644
 +            // Every player retains this small instance. Only send actual changes.
 +            server.world.chunk_grid.copy_updates(&mut player.packet_buffer);
  
-@@ -1120,4 +920,4 @@ async fn main() -> Result<()> {
+@@ -1120,4 +970,4 @@ async fn main() -> Result<()> {
                          player.write_packet(&DisplayScoreboard {
 -                            position: -1, // -1 means hide the scoreboard
 -                            score_name: "SBScoreboard".into(),
 +                            position: 1, // clear the sidebar using an empty objective
 +                            score_name: "".into(),
                          });
-@@ -1144,4 +944,4 @@ async fn main() -> Result<()> {
+@@ -1144,4 +994,4 @@ async fn main() -> Result<()> {
                  player.write_packet(&DisplayScoreboard {
 -                    position: -1, // -1 means hide the scoreboard
 -                    score_name: "SBScoreboard".into(),
 +                    position: 1, // clear sidebar
 +                    score_name: "".into(),
                  });
-@@ -1331,5 +1131,3 @@ async fn main() -> Result<()> {
+@@ -1331,5 +1181,3 @@ async fn main() -> Result<()> {
          }
 -        for chunk in &mut server.world.chunk_grid.chunks {
 -            chunk.packet_buffer = PacketBuffer::new();
@@ -6122,7 +6183,7 @@ index 535152d..3f301a1 100644
 +    }
 +}
 diff --git a/src/server/world.rs b/src/server/world.rs
-index 1f490c1..c343c13 100644
+index 1f490c1..bf4e41b 100644
 --- a/src/server/world.rs
 +++ b/src/server/world.rs
 @@ -18,6 +18,2 @@ use crate::server::utils::player_list::PlayerList;
@@ -6141,21 +6202,25 @@ index 1f490c1..c343c13 100644
 -pub const VIEW_DISTANCE: u8 = 6;
 -
  /// Cell size (blocks) for `World::mob_spatial_grid` - see that field's own doc comment. Coarser
-@@ -145,2 +140,3 @@ pub struct World {
+@@ -83,2 +78,3 @@ pub fn write_entity_spawn(entity: &mut Entity, entity_impl: &mut dyn EntityImpl,
+ pub struct World {
++    pub session_end: Option<SessionEnd>,
+     /// Don't use directly!!, use .server_mut() instead
+@@ -145,2 +141,3 @@ pub struct World {
  
 +    pub(crate) terminator_hits: Vec<EntityId>,
      pub entities_for_removal: Vec<EntityId>,
-@@ -156,5 +152,2 @@ pub struct World {
+@@ -156,5 +153,2 @@ pub struct World {
  
 -    // pub commands: Vec<Command>
 -    
 -    // pub player_info: PlayerList,
      pub spawn_point: DVec3,
-@@ -168,2 +161,3 @@ pub struct World {
+@@ -168,2 +162,3 @@ pub struct World {
      pub tick_count: u64,
 +    pub(crate) mined_blocks: Vec<mining::Opening>,
      
-@@ -174,11 +168,2 @@ pub struct World {
+@@ -174,11 +169,8 @@ pub struct World {
      pub redstone_system: RedstoneSystem,
 -    
 -    // P3 Simon Says puzzle
@@ -6166,12 +6231,22 @@ index 1f490c1..c343c13 100644
 -    
 -    // P3 Manager
 -    // pub p3_manager: P3Manager,
++}
++
++#[derive(Debug, PartialEq, Eq)]
++pub enum SessionEnd {
++    Restart,
++    Stop,
  }
-@@ -210,2 +195,3 @@ impl World {
+@@ -197,2 +189,3 @@ impl World {
+             next_entity_id: 1, // might have to start at 1
++            session_end: None,
+             players: HashMap::new(),
+@@ -210,2 +203,3 @@ impl World {
              entity_king_midas_hits: HashMap::new(),
 +            terminator_hits: Vec::new(),
              entities_for_removal: Vec::new(),
-@@ -221,6 +207,7 @@ impl World {
+@@ -221,6 +215,7 @@ impl World {
              tick_count: 0,
 +            mined_blocks: Vec::new(),
              redstone_system: RedstoneSystem::new(),
@@ -6182,11 +6257,11 @@ index 1f490c1..c343c13 100644
 +
 +
              
-@@ -344,2 +331,3 @@ impl World {
+@@ -344,2 +339,3 @@ impl World {
          self.tick_count = self.tick_count.wrapping_add(1);
 +        self.restore_mined_blocks();
          
-@@ -396,2 +384,12 @@ impl World {
+@@ -396,2 +392,12 @@ impl World {
  
 +        for id in take(&mut self.terminator_hits) {
 +            use crate::server::entity::dungeon_mobs::ai::combat;
@@ -6199,13 +6274,13 @@ index 1f490c1..c343c13 100644
 +        }
 +
          // Migrate any entity that moved to a different chunk this tick (e.g. a dungeon mob
-@@ -413,4 +411,3 @@ impl World {
+@@ -413,4 +419,3 @@ impl World {
  
 -                // Process scheduled tactical insertions
 -        tactical_insertion::process(self)?;
 +        tactical_insertion::process(self);
          
-@@ -438,44 +435,2 @@ impl World {
+@@ -438,44 +443,2 @@ impl World {
          
 -        // Process Simon Says puzzle timing system
 -        // self.simon_says.tick(self.tick_count);
@@ -6250,14 +6325,14 @@ index 1f490c1..c343c13 100644
 -        
 -        
          Ok(())
-@@ -484,2 +439,6 @@ impl World {
+@@ -484,2 +447,6 @@ impl World {
      pub fn set_block_at(&mut self, block: Blocks, x: i32, y: i32, z: i32) {
 +        // Permanent dungeon updates (including clearing to air) supersede old timers.
 +        if !self.mined_blocks.is_empty() {
 +            self.mined_blocks.retain(|opening| opening.pos != BlockPos::new(x, y, z));
 +        }
          self.chunk_grid.set_block_at(block, x, y, z);
-@@ -687,2 +646,2 @@ pub fn iterate_blocks<F>(
+@@ -687,2 +654,2 @@ pub fn iterate_blocks<F>(
      }
 -}
 \ No newline at end of file
@@ -6345,4 +6420,82 @@ index 0000000..025febf
 +            vec!["on".into(), "off".into()],
 +        )]
 +    }
++}
+diff --git a/src/server/commands/impl/session.rs b/src/server/commands/impl/session.rs
+new file mode 100644
+index 0000000..705e648
+--- /dev/null
++++ b/src/server/commands/impl/session.rs
+@@ -0,0 +1,72 @@
++use crate::server::commands::{argument::Argument, command::CommandMetadata, outcome::Outcome};
++use crate::server::player::player::Player;
++use crate::server::world::{SessionEnd, World};
++
++pub struct Restart;
++pub struct Stop;
++
++fn request(world: &mut World, player: &mut Player, action: SessionEnd) -> Outcome {
++    if world.players.keys().any(|&id| id != player.client_id) {
++        player.send_message("§eOnly available when you're the only player online.");
++    } else {
++        world.session_end = Some(action);
++    }
++    Outcome::Success
++}
++
++impl CommandMetadata for Restart {
++    const NAME: &'static str = "restart";
++
++    fn run(world: &mut World, player: &mut Player, _: &[&str]) -> anyhow::Result<Outcome> {
++        Ok(request(world, player, SessionEnd::Restart))
++    }
++
++    fn arguments(_: &mut World, _: &mut Player) -> Vec<Argument> {
++        Vec::new()
++    }
++}
++
++impl CommandMetadata for Stop {
++    const NAME: &'static str = "stop";
++
++    fn run(world: &mut World, player: &mut Player, _: &[&str]) -> anyhow::Result<Outcome> {
++        Ok(request(world, player, SessionEnd::Stop))
++    }
++
++    fn arguments(_: &mut World, _: &mut Player) -> Vec<Argument> {
++        Vec::new()
++    }
++}
++
++#[test]
++fn session_commands_require_a_solo_player() {
++    use crate::dungeon::dungeon::Dungeon;
++    use crate::server::{
++        commands::Command, player::player::GameProfile, server::Server, utils::dvec3::DVec3,
++    };
++    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
++    let mut server = Server::initialize_with_dungeon(
++        tx,
++        Dungeon::from_layout(vec![], vec![]).unwrap(),
++        Default::default(),
++        Default::default(),
++    );
++    server.world.server = &mut server;
++    let profile = || GameProfile {
++        uuid: uuid::Uuid::nil(),
++        username: "Runner".into(),
++        properties: Default::default(),
++    };
++    let mut player = Player::new(&mut server, 1, profile(), DVec3::ZERO, 0., 0.);
++    let other = Player::new(&mut server, 2, profile(), DVec3::ZERO, 0., 0.);
++    server.world.players.insert(2, other);
++    for command in ["restart", "stop"] {
++        Command::handle(command, &mut server.world, &mut player).unwrap();
++        assert!(server.world.session_end.is_none());
++    }
++    server.world.players.clear();
++    Command::handle("restart", &mut server.world, &mut player).unwrap();
++    assert_eq!(server.world.session_end.take(), Some(SessionEnd::Restart));
++    Command::handle("stop", &mut server.world, &mut player).unwrap();
++    assert_eq!(server.world.session_end.take(), Some(SessionEnd::Stop));
 +}
