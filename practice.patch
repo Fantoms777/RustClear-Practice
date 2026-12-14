@@ -1347,14 +1347,279 @@ index 0000000..e9426da
 +    }
 +}
 diff --git a/src/server/player/terminal.rs b/src/server/player/terminal.rs
-index 7bf9852..1d51762 100644
+index 7bf9852..9165b59 100644
 --- a/src/server/player/terminal.rs
 +++ b/src/server/player/terminal.rs
-@@ -2,3 +2,3 @@ use std::collections::HashMap;
+@@ -1,4 +1,3 @@
+-use std::collections::HashMap;
  use crate::net::protocol::play::clientbound::SoundEffect;
 -use crate::net::protocol::play::serverbound::{ClickMode, ClickWindow};
 +use crate::net::protocol::play::serverbound::ClickWindow;
  use crate::server::items::item_stack::ItemStack;
+@@ -11,2 +10,3 @@ use crate::server::player::terminals::starts_with::StartsWith;
+ use crate::server::utils::nbt::nbt::NBT;
++use std::collections::HashMap;
+ 
+@@ -19,3 +19,3 @@ pub enum TerminalType {
+     Select,
+-    StartsWith
++    StartsWith,
+ }
+@@ -23,3 +23,8 @@ pub enum TerminalType {
+ pub(crate) trait Term {
+-    fn click_slot(terminal: &mut Terminal, player: &mut Player, slot: usize, packet: &ClickWindow) -> bool;
++    fn click_slot(
++        terminal: &mut Terminal,
++        player: &mut Player,
++        slot: usize,
++        packet: &ClickWindow,
++    ) -> bool;
+     fn create(rand: i16) -> (Vec<Option<ItemStack>>, HashMap<i8, i8>);
+@@ -28,4 +33,2 @@ pub(crate) trait Term {
+ 
+-
+-
+ #[derive(Debug)]
+@@ -36,3 +39,4 @@ pub struct Terminal {
+     pub solution: HashMap<i8, i8>, // using second arg as an int for rubix and numbers
+-    pub rand: i16
++    pub melody: Option<Melody>,
++    pub rand: i16,
+ }
+@@ -41,2 +45,3 @@ impl Terminal {
+     pub fn new(typ: TerminalType, rand: i16) -> Terminal {
++        let mut melody = None;
+         let pair;
+@@ -46,3 +51,3 @@ impl Terminal {
+                 pair = Order::create(rand);
+-                size = 4*9;
++                size = 4 * 9;
+             }
+@@ -50,3 +55,3 @@ impl Terminal {
+                 pair = Panes::create(rand);
+-                size = 5*9;
++                size = 5 * 9;
+             }
+@@ -54,3 +59,3 @@ impl Terminal {
+                 pair = Rubix::create(rand);
+-                size = 5*9;
++                size = 5 * 9;
+             }
+@@ -58,3 +63,3 @@ impl Terminal {
+                 pair = Select::create(rand);
+-                size = 6*9;
++                size = 6 * 9;
+             }
+@@ -62,7 +67,9 @@ impl Terminal {
+                 pair = StartsWith::create(rand);
+-                size = 6*9;
++                size = 5 * 9;
+             }
+-            _ => {
+-                pair = Panes::create(rand);
+-                size = 5*9;
++            TerminalType::Melody => {
++                let board = Melody::new();
++                pair = (board.items(), HashMap::new());
++                melody = Some(board);
++                size = 6 * 9;
+             }
+@@ -75,3 +82,4 @@ impl Terminal {
+             solution: pair.1,
+-            rand
++            melody,
++            rand,
+         }
+@@ -94,25 +102,21 @@ impl Terminal {
+ 
+-    pub fn click_slot(
+-        &mut self,
+-        packet: &ClickWindow,
+-        player: &mut Player
+-    ) -> bool {
++    pub fn click_slot(&mut self, packet: &ClickWindow, player: &mut Player) -> bool {
+         let slot = packet.slot_id as usize;
++        if slot >= self.items.len() {
++            return false;
++        }
+         match self.typ {
+-            TerminalType::Order => {
+-                Order::click_slot(self, player, slot, packet)
+-            }
+-            TerminalType::Panes => {
+-                Panes::click_slot(self, player, slot, packet)
+-            }
+-            TerminalType::Rubix => {
+-                Rubix::click_slot(self, player, slot, packet)
++            TerminalType::Order => Order::click_slot(self, player, slot, packet),
++            TerminalType::Panes => Panes::click_slot(self, player, slot, packet),
++            TerminalType::Rubix => Rubix::click_slot(self, player, slot, packet),
++            TerminalType::Select => Select::click_slot(self, player, slot, packet),
++            TerminalType::StartsWith => StartsWith::click_slot(self, player, slot, packet),
++            TerminalType::Melody => {
++                let game = self.melody.as_mut().unwrap();
++                let hit = game.press(slot);
++                let solved = game.row == 4;
++                self.items = game.items();
++                self.play_sound(player, if hit { "random.orb" } else { "note.bass" });
++                solved
+             }
+-            TerminalType::Select => {
+-                Select::click_slot(self, player, slot, packet)
+-            }
+-            TerminalType::StartsWith => {
+-                StartsWith::click_slot(self, player, slot, packet)
+-            }
+-            _ => { false }
+         }
+@@ -135,8 +139,140 @@ pub fn pane(meta: i16, name: &str) -> ItemStack {
+         metadata: meta,
+-        tag_compound: Some(NBT::with_nodes(vec![
+-            NBT::compound("display", vec![
+-                NBT::string("Name", name)
+-            ])
+-        ])),
++        tag_compound: Some(NBT::with_nodes(vec![NBT::compound(
++            "display",
++            vec![NBT::string("Name", name)],
++        )])),
++    }
++}
++#[derive(Debug)]
++pub struct Melody {
++    row: usize,
++    column: usize,
++    right: bool,
++    delay: u8,
++    targets: [usize; 3],
++}
++
++impl Melody {
++    fn new() -> Self {
++        Self {
++            row: 1,
++            column: 1,
++            right: true,
++            delay: 10,
++            targets: [
++                rand::random_range(2..=5),
++                rand::random_range(1..=5),
++                rand::random_range(1..=5),
++            ],
++        }
++    }
++
++    fn items(&self) -> Vec<Option<ItemStack>> {
++        let mut items = vec![Some(pane(15, " ")); 54];
++        if self.row > 3 {
++            return items;
++        }
++        let target = self.targets[self.row - 1];
++        for row in 1..=3 {
++            for col in 1..=5 {
++                let color = if row != self.row {
++                    7
++                } else if col != self.column {
++                    0
++                } else if col == target {
++                    5
++                } else {
++                    14
++                };
++                items[row * 9 + col] = Some(pane(color, " "));
++            }
++            let mut button = pane(if row < self.row { 5 } else { 14 }, "Click!");
++            button.item = 159;
++            items[row * 9 + 7] = Some(button);
++        }
++        for slot in [target, 36 + target] {
++            items[slot] = Some(pane(2, "Target"));
++        }
++        items
+     }
+-}
+\ No newline at end of file
++
++    fn press(&mut self, slot: usize) -> bool {
++        if self.row > 3 || slot != self.row * 9 + 7 {
++            return false;
++        }
++        if self.column != self.targets[self.row - 1] {
++            self.delay = 30;
++            return false;
++        }
++        self.row += 1;
++        self.delay = 10;
++        true
++    }
++
++    fn step(&mut self) -> bool {
++        self.delay -= 1;
++        if self.delay != 0 {
++            return false;
++        }
++        self.delay = 10;
++        if self.column == 5 {
++            self.right = false;
++        }
++        if self.column == 1 {
++            self.right = true;
++        }
++        if self.right {
++            self.column += 1;
++        } else {
++            self.column -= 1;
++        }
++        true
++    }
++}
++
++pub fn tick_melody(player: &mut Player) {
++    use crate::net::protocol::play::clientbound::SetSlot;
++    let Some(terminal) = &mut player.current_terminal else {
++        return;
++    };
++    let Some(game) = &mut terminal.melody else {
++        return;
++    };
++    let old = game.row * 9 + game.column;
++    if !game.step() {
++        return;
++    }
++    let new = game.row * 9 + game.column;
++    let color = if game.column == game.targets[game.row - 1] {
++        5
++    } else {
++        14
++    };
++    for (slot, meta) in [(old, 0), (new, color)] {
++        let item = Some(pane(meta, " "));
++        terminal.items[slot] = item.clone();
++        player.packet_buffer.write_packet(&SetSlot {
++            window_id: player.window_id,
++            slot: slot as i16,
++            item_stack: item,
++        });
++    }
++}
++
++#[test]
++fn melody_requires_three_timed_hits() {
++    let mut m = Melody::new();
++    m.targets = [2, 3, 4];
++    assert!(!m.press(16));
++    for _ in 0..29 {
++        assert!(!m.step());
++    }
++    for row in 1..=3 {
++        assert!(m.step());
++        assert!(m.press(9 * row + 7));
++        for _ in 0..9 {
++            assert!(!m.step());
++        }
++    }
++    assert_eq!(m.row, 4);
++}
 diff --git a/src/server/world/mining.rs b/src/server/world/mining.rs
 new file mode 100644
 index 0000000..56c8a6a
@@ -2595,10 +2860,10 @@ index 3faaebd..5866205 100644
      pub fn new_packet(&self) -> PlayerListItem {
 diff --git a/src/server/commands/impl/help.rs b/src/server/commands/impl/help.rs
 new file mode 100644
-index 0000000..a75cdc1
+index 0000000..06f2966
 --- /dev/null
 +++ b/src/server/commands/impl/help.rs
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,66 @@
 +use crate::server::commands::{argument::Argument, command::CommandMetadata, outcome::Outcome};
 +use crate::server::player::player::Player;
 +use crate::server::world::World;
@@ -2627,7 +2892,9 @@ index 0000000..a75cdc1
 +    "§b/p3 §7Start full route  §b/p3 retry §7Restart",
 +    "§b/p3 s1–s4 §7Practice one section",
 +    "§b/p3 next §7Next station  §b/p3 device §7Go to device",
++    "§b/p3 t1–t5, l1, l2 §7Jump to a terminal or lever",
 +    "§b/p3 simon, lamps, align, targets §7Pick one drill",
++    "§b/term <type> §7Solo terminal, including melody",
 +];
 +
 +impl CommandMetadata for Help {
@@ -2845,7 +3112,7 @@ index 0000000..2fd6ba9
 +    }
 +}
 diff --git a/src/server/commands/mod.rs b/src/server/commands/mod.rs
-index ce2c472..2c176c9 100644
+index ce2c472..56cea53 100644
 --- a/src/server/commands/mod.rs
 +++ b/src/server/commands/mod.rs
 @@ -1 +1,5 @@
@@ -2877,16 +3144,23 @@ index ce2c472..2c176c9 100644
 +            crate::dungeon::p3::drill::command(player,parts[0],parts.get(1).copied().unwrap_or(""));
 +            return Ok(());
 +        }
-+        if player.p3.is_some() && !matches!(parts[0], "help" | "locraw" | "pickaxe" | "resetinv" | "fly" | "restart" | "stop") {
++        if player.p3.is_some() && !matches!(parts[0], "help" | "locraw" | "pickaxe" | "resetinv" | "fly" | "restart" | "stop" | "term") {
 +            player.send_message("§eP3 practice mode. Use /p3 help.");
 +            return Ok(());
 +        }
          if let Some(command) = Self::find(parts[0]) {
 diff --git a/src/server/player/container_ui.rs b/src/server/player/container_ui.rs
-index 84562e4..528a1e5 100644
+index 84562e4..cc1d123 100644
 --- a/src/server/player/container_ui.rs
 +++ b/src/server/player/container_ui.rs
-@@ -149,9 +149,6 @@ impl UI {
+@@ -47,2 +47,6 @@ impl UI {
+             }),
++            UI::TerminalUI { typ: TerminalType::Melody, .. } => Some(ContainerData {
++                title: "Click the button on time!".into(),
++                slot_amount: 54,
++            }),
+             UI::TerminalUI { typ: TerminalType::Panes, rand } => Some(ContainerData {
+@@ -149,9 +153,6 @@ impl UI {
              UI::Inventory => {
 -                if packet.slot_id == 44 {
 -                    player.sync_inventory();
@@ -2899,11 +3173,23 @@ index 84562e4..528a1e5 100644
                  }
 +                player.sync_inventory();
              },
-@@ -249,3 +246,3 @@ impl UI {
+@@ -240,4 +241,4 @@ impl UI {
+             }
+-            UI::TerminalUI { typ, rand } => {
+-                if let Some(mut terminal) = player.current_terminal.take() { // this take thing is kinda weird, but it works ig
++            UI::TerminalUI { .. } => {
++                if let Some(mut terminal) = player.current_terminal.take() {
+                     if terminal.click_slot(packet, player) {
+@@ -249,3 +250,3 @@ impl UI {
  
 -                        // TERMINAL COMPLETED
 +                        crate::dungeon::p3::drill::complete(player);
                          return;
+@@ -253,3 +254,3 @@ impl UI {
+                     player.current_terminal = Some(terminal);
+-                    player.open_ui(UI::TerminalUI { typ: typ.clone(), rand: *rand });
++                    player.sync_inventory();
+                 }
 diff --git a/src/server/player/inventory.rs b/src/server/player/inventory.rs
 index 239d162..a0b54dd 100644
 --- a/src/server/player/inventory.rs
@@ -3280,13 +3566,13 @@ index 239d162..a0b54dd 100644
 +    }
  }
 diff --git a/src/server/player/packet_handling.rs b/src/server/player/packet_handling.rs
-index 877a91d..ec3ac27 100644
+index 877a91d..ecca580 100644
 --- a/src/server/player/packet_handling.rs
 +++ b/src/server/player/packet_handling.rs
 @@ -1 +1,2 @@
 +use super::mining::dig_and_sync;
  use crate::net::packets::packet::ProcessPacket;
-@@ -33,2 +34,22 @@ impl ProcessPacket for ChatMessage {
+@@ -33,4 +34,27 @@ impl ProcessPacket for ChatMessage {
  
 +// Fallback for clients that send a swing or item use without targeting the NPC.
 +fn aiming_at_mort(player: &mut Player) -> bool {
@@ -3309,7 +3595,12 @@ index 877a91d..ec3ac27 100644
 +}
 +
  impl ProcessPacket for UseEntity {
-@@ -93,2 +114,27 @@ impl ProcessPacket for PlayerPositionLook {
+     fn process_with_player(&self, player: &mut Player) {
++        if player.p3.is_some() && crate::dungeon::p3::drill::frame_click(
++            player, self.entity_id.0, self.action == EntityInteractionType::Interact,
++        ) { return; }
+         let mut handled = false;
+@@ -93,2 +117,27 @@ impl ProcessPacket for PlayerPositionLook {
  
 +// Copy the action before invoking it. One-shot actions can remove their own
 +// registration or insert other actions, which invalidates a borrowed map entry.
@@ -3337,7 +3628,7 @@ index 877a91d..ec3ac27 100644
 +}
 +
  impl ProcessPacket for PlayerDigging {
-@@ -96,72 +142,6 @@ impl ProcessPacket for PlayerDigging {
+@@ -96,72 +145,6 @@ impl ProcessPacket for PlayerDigging {
          match self.action {
 +            PlayerDiggingAction::DropAllItem | PlayerDiggingAction::DropItem => player.sync_inventory(),
              PlayerDiggingAction::StartDestroyBlock => {
@@ -3413,7 +3704,7 @@ index 877a91d..ec3ac27 100644
 +                if crate::dungeon::p3::drill::click(player,self.position){return;}
 +                if use_block(player,self.position,true) { return; }
                  if let Some(ItemSlot::Filled(item, _)) = player.inventory.get_hotbar_slot(player.held_slot as usize) {
-@@ -169,21 +149,6 @@ impl ProcessPacket for PlayerDigging {
+@@ -169,21 +152,6 @@ impl ProcessPacket for PlayerDigging {
                          Item::DiamondPickaxe | Item::GoldenAxe => {
 -                            // Limit the mutable borrow of world to this scope
 -                            {
@@ -3437,7 +3728,7 @@ index 877a91d..ec3ac27 100644
 -                            let _ = player.server_mut().dungeon.superboom_at(self.position, radius);
 +                            crate::server::items::superboom(player, self.position);
                          }
-@@ -194,11 +159,4 @@ impl ProcessPacket for PlayerDigging {
+@@ -194,11 +162,4 @@ impl ProcessPacket for PlayerDigging {
              PlayerDiggingAction::FinishDestroyBlock => {
 -                // Limit borrow scope
 -                {
@@ -3451,7 +3742,7 @@ index 877a91d..ec3ac27 100644
 +                // Slower tools complete the normal client mining cycle here.
 +                dig_and_sync(player,self.position);
              }
-@@ -211,88 +169,33 @@ impl ProcessPacket for PlayerBlockPlacement {
+@@ -211,88 +172,33 @@ impl ProcessPacket for PlayerBlockPlacement {
      fn process_with_player(&self, player: &mut Player) {
 -        // Check for Simon Says puzzle first - commented out
 -        // if !self.position.is_invalid() {
@@ -3561,7 +3852,7 @@ index 877a91d..ec3ac27 100644
 -                }
 -
                  // Client may "predict" a placement; send rollback so it doesn't leave a ghost item/block.
-@@ -317,13 +220,3 @@ impl ProcessPacket for PlayerBlockPlacement {
+@@ -317,13 +223,3 @@ impl ProcessPacket for PlayerBlockPlacement {
  
 -                // Fire the item's ability (air click OR non-interactable block). Real vanilla
 -                // sends *two* `PlayerBlockPlacement` packets for one physical right-click
@@ -3576,7 +3867,7 @@ index 877a91d..ec3ac27 100644
 -                // real target every time.
 +                // A block click may also generate an air-use packet in the same tick.
                  let tick = player.world_mut().tick_count;
-@@ -580,7 +473,3 @@ impl ProcessPacket for PlayerBlockPlacement {
+@@ -580,7 +476,3 @@ impl ProcessPacket for PlayerBlockPlacement {
                          } else if room_name == "Golden Oasis" {
 -                            // Extract room data we need before we can mutate
 -                            let (corner, max_secrets) = {
@@ -3585,7 +3876,7 @@ index 877a91d..ec3ac27 100644
 -                            };
 +                            let corner = dungeon.rooms[room_index].get_corner_pos();
                              
-@@ -948,27 +837,6 @@ impl ProcessPacket for PlayerBlockPlacement {
+@@ -948,27 +840,6 @@ impl ProcessPacket for PlayerBlockPlacement {
              
 -            // Use Superboom TNT when right-clicking a block
 -            if let Some(ItemSlot::Filled(item, _)) = player.inventory.get_hotbar_slot(player.held_slot as usize) {
@@ -3616,15 +3907,23 @@ index 877a91d..ec3ac27 100644
 -                }
 +                crate::server::items::superboom(player, self.position);
              }
-@@ -977,3 +845,2 @@ impl ProcessPacket for PlayerBlockPlacement {
+@@ -977,3 +848,2 @@ impl ProcessPacket for PlayerBlockPlacement {
          }
 -        // player.sync_inventory();
      }
-@@ -991,2 +858,3 @@ impl ProcessPacket for ArmSwing {
+@@ -991,2 +861,3 @@ impl ProcessPacket for ArmSwing {
      fn process_with_player(&self, player: &mut Player) {
 +        if aiming_at_mort(player) { return; }
          // The Terminator fires on a left-click swing too, not just right-click - matches
-@@ -1096,3 +964,9 @@ impl ProcessPacket for TabComplete {
+@@ -1012,2 +883,7 @@ impl ProcessPacket for CloseWindow {
+     fn process_with_player(&self, player: &mut Player) {
++        if matches!(player.current_ui, UI::TerminalUI { .. }) {
++            if self.window_id != player.window_id as u8 { return; }
++            player.current_terminal = None;
++            if let Some(run) = &mut player.p3 { run.cancel_terminal(); }
++        }
+         player.open_ui(UI::None)
+@@ -1096,3 +972,9 @@ impl ProcessPacket for TabComplete {
  impl ProcessPacket for ClientSettings {
 -    // render distance stuff
 +    fn process_with_player(&self, player: &mut Player) {
@@ -3635,7 +3934,7 @@ index 877a91d..ec3ac27 100644
 +        player.write_packet(&PacketEntityMetadata { entity_id: VarInt(player.entity_id), metadata });
 +    }
  }
-@@ -1136,2 +1010,6 @@ impl ProcessPacket for CustomPayload {
+@@ -1136,2 +1018,6 @@ impl ProcessPacket for CustomPayload {
      }
 -}
 \ No newline at end of file
@@ -3870,10 +4169,10 @@ index bb04ccd..9ef72e1 100644
 \ No newline at end of file
 diff --git a/src/dungeon/p3/drill.rs b/src/dungeon/p3/drill.rs
 new file mode 100644
-index 0000000..2d642ef
+index 0000000..c6224da
 --- /dev/null
 +++ b/src/dungeon/p3/drill.rs
-@@ -0,0 +1,1082 @@
+@@ -0,0 +1,1263 @@
 +//! Solo drills in the captured arena. All changing blocks are per-player previews.
 +use crate::net::protocol::play::clientbound::{BlockChange, PlayerAbilities};
 +use crate::server::{
@@ -3932,13 +4231,15 @@ index 0000000..2d642ef
 +    (31, 119, 45),
 +];
 +// Clockwise around the arena, looking through each entrance.
-+const ENTRY_YAW: [f32; 4] = [0., 90., 180., -90.];
++const ENTRY_YAW: [f32; 4] = [-55., 145., 125., -134.];
++const ENTRY_PITCH: [f32; 4] = [23., 28., 24., 26.];
 +fn enter(p: &mut Player, sec: usize) {
-+    warp_at(p, START[sec], ENTRY_YAW[sec], 8.);
++    warp_at(p, START[sec], ENTRY_YAW[sec], ENTRY_PITCH[sec]);
 +}
 +const DEVICE: [Pos; 4] = [(108, 120, 93), (60, 132, 140), (0, 120, 77), (63, 127, 36)];
-+const NAMES: [&str; 4] = ["Simon Says", "Lamps", "Row alignment", "Targets"];
-+const FACING: [f32; 4] = [-90., 0., 90., 0.];
++const NAMES: [&str; 4] = ["Simon Says", "Lamps", "Arrow alignment", "Targets"];
++const FACING: [f32; 4] = [-90., 0., 90., -4.1];
++const DEVICE_PITCH: [f32; 4] = [-7., -18., 2., 0.];
 +const TOUR: [Pos; 4] = [(54, 225, 74), (63, 166, 87), (100, 119, 72), (61, 65, 77)];
 +const TERMS: [TerminalType; 5] = [
 +    TerminalType::Order,
@@ -3983,11 +4284,16 @@ index 0000000..2d642ef
 +        walk_speed: 0.5,
 +    });
 +}
-+fn warp(p: &mut Player, pos: Pos, yaw: f32) {
-+    warp_at(p, pos, yaw, 0.);
-+}
 +fn warp_at(p: &mut Player, pos: Pos, yaw: f32, pitch: f32) {
 +    let mut v = vec(pos);
++    // Stand in the middle of the two-block-wide entrance platforms.
++    if let Some(i) = START.iter().position(|&q| q == pos) {
++        v.x += [-0.5, 0.5, 0.5, 0.5][i];
++        v.z += [0.5, -0.5, -0.5, 0.5][i];
++    }
++    if pos == DEVICE[0] {
++        v.z += 0.5;
++    }
 +    // Carpeted levers have a 1/16-block surface above the gold platform.
 +    if p.world_mut()
 +        .get_block_at(pos.0, pos.1 - 1, pos.2)
@@ -4038,7 +4344,8 @@ index 0000000..2d642ef
 +            .unwrap()
 +            .set_block_at(*b, x & 15, y & 15, z & 15);
 +    }
-+    s.world.set_spawn_point(vec(START[0]), ENTRY_YAW[0], 8.);
++    s.world
++        .set_spawn_point(DVec3::new(100., 119., 73.), ENTRY_YAW[0], ENTRY_PITCH[0]);
 +    s.p3_mode = true;
 +    println!("P3 solo practice loaded. /p3 help for commands.");
 +    Ok(())
@@ -4049,7 +4356,7 @@ index 0000000..2d642ef
 +    all: bool,
 +    device_only: bool,
 +    done: u16,
-+    active: Option<usize>,
++    active: Option<(usize, u32)>,
 +    order: [TerminalType; 5],
 +    start: Option<u32>,
 +    split: Option<u32>,
@@ -4060,12 +4367,15 @@ index 0000000..2d642ef
 +    input: usize,
 +    show: Option<u32>,
 +    lamps: [u8; 5],
-+    rows: [u8; 5],
++    arrows: [u8; 9],
 +    shots: usize,
 +    repaint: bool,
 +    tour: bool,
 +}
 +impl Run {
++    pub(crate) fn cancel_terminal(&mut self) {
++        self.active = None;
++    }
 +    pub(crate) fn refresh(&mut self) {
 +        self.repaint = true;
 +    }
@@ -4073,6 +4383,9 @@ index 0000000..2d642ef
 +        let mut rng = rand::rng();
 +        let mut order = TERMS;
 +        order.shuffle(&mut rng);
++        if sec == 1 {
++            order[4] = TerminalType::Melody;
++        }
 +        let mut seq = std::array::from_fn(|i| i);
 +        seq.shuffle(&mut rng);
 +        // Keep the first nine choices a permutation of all target cells.
@@ -4096,7 +4409,11 @@ index 0000000..2d642ef
 +            input: 0,
 +            show: None,
 +            lamps: std::array::from_fn(|_| rand::random_range(0..3)),
-+            rows: std::array::from_fn(|_| rand::random_range(1..5)),
++            arrows: std::array::from_fn(|i| match i {
++                4 => 0,
++                0 => rand::random_range(1..8),
++                _ => rand::random_range(0..8),
++            }),
 +            shots: 0,
 +            repaint: true,
 +            tour: false,
@@ -4146,8 +4463,18 @@ index 0000000..2d642ef
 +                    "Repeat"
 +                }
 +            ),
++            2 => format!(
++                "Arrows aligned  {}/9",
++                self.arrows.iter().filter(|&&a| a == 0).count()
++            ),
 +            3 => format!("Shoot emerald  {}/9", self.shots),
 +            _ => format!("{}  /p3 device", NAMES[self.sec]),
++        }
++    }
++    fn buttons(&self, p: &mut Player, on: bool) {
++        for i in 0..16 {
++            let (_, y, z) = light(i);
++            paint(p, (110, y, z), if on { (77 << 4) | 2 } else { 0 });
 +        }
 +    }
 +    fn draw(&self, p: &mut Player) {
@@ -4161,6 +4488,7 @@ index 0000000..2d642ef
 +        }
 +        match self.sec {
 +            0 => {
++                self.buttons(p, self.round > 0 && self.show.is_none());
 +                for i in 0..16 {
 +                    paint(p, light(i), 49 << 4);
 +                }
@@ -4181,24 +4509,9 @@ index 0000000..2d642ef
 +                }
 +            }
 +            2 => {
-+                for y in 0..5 {
-+                    for x in 0..5 {
-+                        paint(
-+                            p,
-+                            (-3, 120 + y, 75 + x),
-+                            if x == self.rows[y as usize] as i32 {
-+                                if x == 0 {
-+                                    133 << 4
-+                                } else {
-+                                    169 << 4
-+                                }
-+                            } else if x == 0 {
-+                                35 << 4 | 5
-+                            } else {
-+                                35 << 4 | 15
-+                            },
-+                        );
-+                    }
++                clear_frames(p);
++                for i in 0..9 {
++                    frame(p, i, self.arrows[i], true);
 +                }
 +            }
 +            _ => {
@@ -4249,6 +4562,9 @@ index 0000000..2d642ef
 +                (t - self.split.unwrap()) as f32 / 20.
 +            ));
 +            if self.all && self.sec < 3 {
++                if self.sec == 2 {
++                    clear_frames(p);
++                }
 +                let started = self.start;
 +                *self = Self::new(self.sec + 1, true, false);
 +                self.start = started;
@@ -4268,13 +4584,18 @@ index 0000000..2d642ef
 +        }
 +    }
 +    fn begin_device(&mut self, p: &mut Player) {
-+        warp(p, DEVICE[self.sec], FACING[self.sec]);
++        warp_at(
++            p,
++            DEVICE[self.sec],
++            FACING[self.sec],
++            DEVICE_PITCH[self.sec],
++        );
 +        self.repaint = true;
 +        p.send_message(match self.sec {
 +            0 => "§ePress the stone button. Repeat the flashing pattern for five rounds.",
 +            1 => "§eFlip the lever corresponding to the lit lamp in each column.",
-+            2 => "§eClick each row to cycle its light toward the green edge at Z 75.",
-+            _ => "§eUse the Terminator in slot 7 to shoot each emerald target.",
++            2 => "§eRight-click the eight outer arrows to match the fixed center.",
++            _ => "§eUse the Terminator to shoot each emerald target.",
 +        });
 +    }
 +    fn press(&mut self, p: &mut Player, q: Pos) -> bool {
@@ -4293,7 +4614,7 @@ index 0000000..2d642ef
 +            self.last = Some(t);
 +            self.clock(t);
 +            if i < level(self.sec) {
-+                self.active = Some(i);
++                self.active = Some((i, t));
 +                let typ = self.order[i];
 +                let rand = rand::random_range(if typ == TerminalType::Select {
 +                    0..16
@@ -4304,7 +4625,10 @@ index 0000000..2d642ef
 +                // Reject a randomly generated board with no moves left.
 +                for _ in 0..10 {
 +                    if board.solution.values().any(|&v| v == 0)
-+                        || matches!(typ, TerminalType::Order | TerminalType::Rubix)
++                        || matches!(
++                            typ,
++                            TerminalType::Order | TerminalType::Rubix | TerminalType::Melody
++                        )
 +                    {
 +                        break;
 +                    }
@@ -4329,17 +4653,19 @@ index 0000000..2d642ef
 +                self.show = Some(t + 6);
 +                self.draw(p);
 +            }
-+            0 if x == 111 && (120..124).contains(&y) && (92..96).contains(&z) => {
++            0 if (110..=111).contains(&x) && (120..124).contains(&y) && (92..96).contains(&z) => {
 +                if self.show.is_some() || self.round == 0 {
 +                    return true;
 +                }
-+                if q != light(self.seq[self.input]) {
++                if (111, y, z) != light(self.seq[self.input]) {
 +                    p.send_message("§cWrong tile. Replay the round.");
 +                    self.input = 0;
++                    self.buttons(p, false);
 +                    self.show = Some(t + 8);
 +                } else {
 +                    self.input += 1;
 +                    if self.input == self.round {
++                        self.buttons(p, false);
 +                        if self.round == 5 {
 +                            self.mark(p, self.device());
 +                        } else {
@@ -4361,15 +4687,6 @@ index 0000000..2d642ef
 +                    self.mark(p, self.device());
 +                }
 +            }
-+            2 if x == -3 && (120..125).contains(&y) && (75..80).contains(&z) => {
-+                self.clock(t);
-+                let v = &mut self.rows[(y - 120) as usize];
-+                *v = (*v + 1) % 5;
-+                self.draw(p);
-+                if self.rows == [0; 5] {
-+                    self.mark(p, self.device());
-+                }
-+            }
 +            _ => return false,
 +        }
 +        self.last = Some(t);
@@ -4385,6 +4702,24 @@ index 0000000..2d642ef
 +pub fn command(p: &mut Player, cmd: &str, arg: &str) {
 +    if !p.server_mut().p3_mode {
 +        p.send_message("§eStart the server in p3 mode for boss practice.");
++        return;
++    }
++    if cmd == "p3" && matches!(arg, "t1" | "t2" | "t3" | "t4" | "t5" | "l1" | "l2") {
++        if let Some(mut run) = p.p3.take() {
++            let n = (arg.as_bytes()[1] - b'1') as usize;
++            let lever = arg.starts_with('l');
++            if run.tour || run.device_only || run.finish.is_some() {
++                p.send_message("§eStart a section first with /p3 s1–s4.");
++            } else if !lever && n >= level(run.sec) {
++                p.send_message("§eOnly section 2 has a fifth terminal.");
++            } else {
++                let i = if lever { level(run.sec) + n } else { n };
++                let (at, yaw, pitch) = approach(STATIONS[run.sec][i], run.sec, i);
++                warp_at(p, at, yaw, pitch);
++                run.repaint = true;
++            }
++            p.p3 = Some(run);
++        }
 +        return;
 +    }
 +    let mut r = Run::new(0, true, false);
@@ -4454,6 +4789,7 @@ index 0000000..2d642ef
 +                return;
 +            }
 +            _ => {
++                p.send_message("§b/p3 §7t1–t5 or l1–l2 • /term melody");
 +                p.send_message("§b/p3 §7full route • /p3 s1–s4 • /p3 next • /p3 retry");
 +                p.send_message(
 +                    "§b/p3 §7simon, lamps, align, targets • /p3 device • /boss p1–p4 • /fly",
@@ -4470,22 +4806,25 @@ index 0000000..2d642ef
 +            );
 +        }
 +    }
++    if p.p3.as_ref().is_some_and(|old| old.sec == 2) {
++        clear_frames(p);
++    }
 +    p.p3 = Some(r)
 +}
 +// Stand on the existing ledges, stairs and carpeted lever platforms.
 +const LEDGES: [&[Pos]; 4] = [
 +    &[
-+        (110, 113, 73),
-+        (110, 119, 79),
-+        (90, 112, 92),
-+        (90, 122, 101),
++        (109, 113, 73),
++        (109, 119, 79),
++        (91, 112, 92),
++        (91, 122, 101),
 +        (93, 124, 113),
 +        (105, 124, 113),
 +    ],
 +    &[
-+        (68, 109, 122),
++        (68, 109, 123),
 +        (59, 120, 124),
-+        (47, 109, 122),
++        (47, 109, 123),
 +        (39, 109, 140),
 +        (40, 124, 125),
 +        (26, 124, 127),
@@ -4501,9 +4840,9 @@ index 0000000..2d642ef
 +    ],
 +    &[
 +        (41, 109, 32),
-+        (44, 121, 30),
++        (44, 121, 31),
 +        (67, 109, 32),
-+        (72, 115, 47),
++        (72, 115, 46),
 +        (83, 121, 34),
 +        (85, 128, 46),
 +    ],
@@ -4617,6 +4956,87 @@ index 0000000..2d642ef
 +        )
 +}
 +
++// Private display entities use a separate ID range from the world's sequential IDs.
++const FRAME_BASE: i32 = 1_900_000_000;
++fn clear_frames(p: &mut Player) {
++    use crate::net::{protocol::play::clientbound::DestroyEntites, var_int::VarInt};
++    p.write_packet(&DestroyEntites {
++        entities: (FRAME_BASE..FRAME_BASE + 9).map(VarInt).collect(),
++    });
++}
++
++fn frame(p: &mut Player, i: usize, rotation: u8, spawn: bool) {
++    use crate::net::{
++        protocol::play::clientbound::{PacketEntityMetadata, SpawnObject},
++        var_int::VarInt,
++    };
++    use crate::server::{
++        entity::entity_metadata::{EntityMetadata, EntityVariant},
++        items::item_stack::ItemStack,
++        utils::direction::Direction,
++    };
++    let id = FRAME_BASE + i as i32;
++    if spawn {
++        p.write_packet(&SpawnObject {
++            entity_id: VarInt(id),
++            entity_variant: 71,
++            x: -1.96875,
++            y: 120.5 + (i / 3) as f64,
++            z: 76.5 + (i % 3) as f64,
++            yaw: -90.,
++            pitch: 0.,
++            data: 3,
++            velocity_x: 0.,
++            velocity_y: 0.,
++            velocity_z: 0.,
++        });
++    }
++    let arrow = ItemStack {
++        item: 262,
++        stack_size: 1,
++        metadata: 0,
++        tag_compound: None,
++    };
++    p.write_packet(&PacketEntityMetadata {
++        entity_id: VarInt(id),
++        metadata: EntityMetadata::new(EntityVariant::ItemFrame {
++            facing: Direction::East,
++            held_item: Some(arrow),
++            rotation,
++        }),
++    });
++}
++
++pub fn frame_click(p: &mut Player, id: i32, turn: bool) -> bool {
++    if !(FRAME_BASE..FRAME_BASE + 9).contains(&id) {
++        return false;
++    }
++    let i = (id - FRAME_BASE) as usize;
++    let Some(mut r) = p.p3.take() else {
++        return false;
++    };
++    let center = DVec3::new(-1.96875, 120.5 + (i / 3) as f64, 76.5 + (i % 3) as f64);
++    if turn
++        && i != 4
++        && !r.tour
++        && r.sec == 2
++        && !r.solved()
++        && r.finish.is_none()
++        && r.last != Some(p.ticks_existed)
++        && p.position.distance_to(&center) < 5.
++    {
++        r.clock(p.ticks_existed);
++        r.last = Some(p.ticks_existed);
++        r.arrows[i] = (r.arrows[i] + 1) % 8;
++        frame(p, i, r.arrows[i], false);
++        if r.arrows == [0; 9] {
++            r.mark(p, r.device());
++        }
++    }
++    p.p3 = Some(r);
++    true
++}
++
 +pub fn click(p: &mut Player, b: BlockPos) -> bool {
 +    let Some(mut r) = p.p3.take() else {
 +        return false;
@@ -4646,7 +5066,13 @@ index 0000000..2d642ef
 +}
 +pub fn complete(p: &mut Player) {
 +    if let Some(mut r) = p.p3.take() {
-+        if let Some(i) = r.active.take() {
++        if let Some((i, opened)) = r.active.take() {
++            p.send_message(&format!(
++                "§bS{} T{} §f{:.2}s",
++                r.sec + 1,
++                i + 1,
++                (p.ticks_existed - opened) as f32 / 20.
++            ));
 +            r.mark(p, i)
 +        }
 +        p.p3 = Some(r)
@@ -4670,6 +5096,7 @@ index 0000000..2d642ef
 +                let dt = (t - start) as usize;
 +                if dt >= 8 * r.round {
 +                    r.show = None;
++                    r.buttons(p, true);
 +                } else if dt % 8 == 0 || dt % 8 == 5 {
 +                    paint(
 +                        p,
@@ -4683,6 +5110,7 @@ index 0000000..2d642ef
 +            if r.device_only {
 +                r.begin_device(p)
 +            } else {
++                r.repaint = true;
 +                enter(p, r.sec);
 +            }
 +        }
@@ -4795,7 +5223,7 @@ index 0000000..2d642ef
 +        s.p3_mode = true;
 +        let queued = p.pending_chunk_sync.len();
 +        assert!(queued > 8);
-+        warp(&mut p, START[2], ENTRY_YAW[2]);
++        enter(&mut p, 2);
 +        assert_eq!(p.pending_chunk_sync.len(), queued);
 +        assert_eq!(p.pending_chunk_sync[0], (START[2].0 >> 4, START[2].2 >> 4));
 +        crate::server::server::drain_pending_chunk_sync(&mut p);
@@ -4861,8 +5289,30 @@ index 0000000..2d642ef
 +            assert_eq!(p.p3.as_ref().unwrap().sec, sec);
 +            for (i, &q) in STATIONS[sec].iter().enumerate() {
 +                p.packet_buffer = crate::net::packets::packet_buffer::PacketBuffer::new();
++                let shortcut = if i < level(sec) {
++                    format!("t{}", i + 1)
++                } else {
++                    format!("l{}", i - level(sec) + 1)
++                };
++                command(&mut p, "p3", &shortcut);
++                let direct = p.position;
 +                command(&mut p, "p3", "next");
++                assert_eq!(direct, p.position);
 +                assert!(p.position.distance_to(&vec(q)) < 4.5, "unreachable {:?}", q);
++                let eye = DVec3::new(p.position.x, p.position.y + 1.62, p.position.z);
++                for step in 1..50 {
++                    let t = step as f64 / 50.;
++                    let coord = |a: f64, b: i32| (a + (b as f64 + 0.5 - a) * t).floor() as i32;
++                    let ray = (coord(eye.x, q.0), coord(eye.y, q.1), coord(eye.z, q.2));
++                    if ray == q {
++                        break;
++                    }
++                    assert_eq!(
++                        s.world.get_block_at(ray.0, ray.1, ray.2),
++                        Blocks::Air,
++                        "blocked station {q:?} at {ray:?}"
++                    );
++                }
 +                tap(&mut p, q);
 +                if i < level(sec) {
 +                    use crate::net::protocol::play::serverbound::{ClickMode, ClickWindow};
@@ -4870,6 +5320,34 @@ index 0000000..2d642ef
 +                        let Some(term) = p.current_terminal.as_ref() else {
 +                            break;
 +                        };
++                        if term.typ == TerminalType::Melody {
++                            let mut finished = false;
++                            for _ in 0..300 {
++                                crate::server::player::terminal::tick_melody(&mut p);
++                                let board = &p.current_terminal.as_ref().unwrap().items;
++                                if let Some(slot) = (10..33).find(|&j| {
++                                    board[j]
++                                        .as_ref()
++                                        .is_some_and(|v| v.item == 160 && v.metadata == 5)
++                                }) {
++                                    let packet = ClickWindow {
++                                        slot_id: (slot / 9 * 9 + 7) as i16,
++                                        window_id: p.window_id,
++                                        used_button: 0,
++                                        action_number: 1,
++                                        mode: ClickMode::NormalClick,
++                                        clicked_item: None,
++                                    };
++                                    p.current_ui.clone().handle_click_window(&packet, &mut p);
++                                    if p.current_terminal.is_none() {
++                                        finished = true;
++                                        break;
++                                    }
++                                }
++                            }
++                            assert!(finished);
++                            break;
++                        }
 +                        let slot = match term.typ {
 +                            TerminalType::Order => term.solution[&0],
 +                            TerminalType::Rubix => {
@@ -4905,7 +5383,8 @@ index 0000000..2d642ef
 +                            tick(&mut p);
 +                        }
 +                        for &i in &seq[..round] {
-+                            tap(&mut p, light(i));
++                            let (_, y, z) = light(i);
++                            tap(&mut p, (110, y, z));
 +                        }
 +                    }
 +                }
@@ -4915,9 +5394,10 @@ index 0000000..2d642ef
 +                    }
 +                }
 +                2 => {
-+                    for (i, v) in p.p3.as_ref().unwrap().rows.into_iter().enumerate() {
-+                        for _ in v..5 {
-+                            tap(&mut p, (-3, 120 + i as i32, 76));
++                    for (i, v) in p.p3.as_ref().unwrap().arrows.into_iter().enumerate() {
++                        for _ in 0..(8 - v) % 8 {
++                            p.ticks_existed += 1;
++                            assert!(frame_click(&mut p, FRAME_BASE + i as i32, true));
 +                        }
 +                    }
 +                }
@@ -4943,7 +5423,7 @@ index 0000000..2d642ef
 +        assert!(p.p3.as_ref().unwrap().tour);
 +        for i in 0..4 {
 +            command(&mut p, "p3", &format!("s{}", i + 1));
-+            assert_eq!(p.position, vec(START[i]));
++            assert!(p.position.distance_to(&vec(START[i])) < 0.8);
 +            assert_eq!(p.yaw, ENTRY_YAW[i]);
 +            let (x, y, z) = START[i];
 +            for d in 1..=6 {
@@ -4978,7 +5458,7 @@ index 7d010af..bee5745 100644
 -    // `/practice`-teleported rooms, Blaze most of all).
      player.server_teleport(pos, yaw, pitch, 0);
 diff --git a/src/main.rs b/src/main.rs
-index d9c9921..cd14a7e 100644
+index d9c9921..cf0b2ce 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -7,3 +7,3 @@ mod utils;
@@ -5312,14 +5792,17 @@ index d9c9921..cd14a7e 100644
 -        // this needs to be changed to work with loaded chunks, tracking last sent data per player (maybe), etc.
 -        // also needs to actually be in a vanilla adjacent way.
          for player in server.world.players.values_mut() {
-@@ -921,4 +848,4 @@ async fn main() -> Result<()> {
+@@ -921,4 +848,7 @@ async fn main() -> Result<()> {
  
 -            // Send action bar every 5 ticks
 -            if player.ticks_existed % 5 == 0 {
++            if player.current_terminal.is_some() {
++                crate::server::player::terminal::tick_melody(player);
++            }
 +            if player.p3.is_some() { crate::dungeon::p3::drill::tick(player); }
 +            else if player.ticks_existed % 5 == 0 {
                  let stats = &player.dungeon_stats;
-@@ -992,81 +919,4 @@ async fn main() -> Result<()> {
+@@ -992,81 +922,4 @@ async fn main() -> Result<()> {
  
 -            let chunk_x = (player.position.x.floor() as i32) >> 4;
 -            let chunk_z = (player.position.z.floor() as i32) >> 4;
@@ -5403,21 +5886,21 @@ index d9c9921..cd14a7e 100644
 +            // Every player retains this small instance. Only send actual changes.
 +            server.world.chunk_grid.copy_updates(&mut player.packet_buffer);
  
-@@ -1120,4 +970,4 @@ async fn main() -> Result<()> {
+@@ -1120,4 +973,4 @@ async fn main() -> Result<()> {
                          player.write_packet(&DisplayScoreboard {
 -                            position: -1, // -1 means hide the scoreboard
 -                            score_name: "SBScoreboard".into(),
 +                            position: 1, // clear the sidebar using an empty objective
 +                            score_name: "".into(),
                          });
-@@ -1144,4 +994,4 @@ async fn main() -> Result<()> {
+@@ -1144,4 +997,4 @@ async fn main() -> Result<()> {
                  player.write_packet(&DisplayScoreboard {
 -                    position: -1, // -1 means hide the scoreboard
 -                    score_name: "SBScoreboard".into(),
 +                    position: 1, // clear sidebar
 +                    score_name: "".into(),
                  });
-@@ -1331,5 +1181,3 @@ async fn main() -> Result<()> {
+@@ -1331,5 +1184,3 @@ async fn main() -> Result<()> {
          }
 -        for chunk in &mut server.world.chunk_grid.chunks {
 -            chunk.packet_buffer = PacketBuffer::new();
@@ -6499,3 +6982,11 @@ index 0000000..705e648
 +    Command::handle("stop", &mut server.world, &mut player).unwrap();
 +    assert_eq!(server.world.session_end.take(), Some(SessionEnd::Stop));
 +}
+diff --git a/src/server/commands/impl/term.rs b/src/server/commands/impl/term.rs
+index ea8f426..5aba75d 100644
+--- a/src/server/commands/impl/term.rs
++++ b/src/server/commands/impl/term.rs
+@@ -69,2 +69,3 @@ fn open_terminal(player: &mut Player, typ: TerminalType) {
+     let rand = rand::rng().random_range(if typ == TerminalType::Select { 0..=15 } else { 0..=9});
++    if let Some(run) = &mut player.p3 { run.cancel_terminal(); }
+     player.current_terminal = Option::from(Terminal::new(typ, rand));

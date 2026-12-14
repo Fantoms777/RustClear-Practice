@@ -59,8 +59,15 @@ Explore the four arenas and practice P3 mechanics. Full boss fights are outside 
 | `/fly` · `/fly on` · `/fly off` | Toggle flight or set it explicitly. Flight starts off and resets on reconnect. |
 | `/p3` · `/p3 retry` | Start the full route or retry your drill |
 | `/p3 s1` through `/p3 s4` | Practice one section |
+| `/p3 t1` through `/p3 t5` | Face a terminal in your current section. T5 is exclusive to S2. |
+| `/p3 l1` · `/p3 l2` | Face either lever without resetting progress |
+| `/term melody` | Practice three timed clicks independently |
 | `/p3 next` · `/p3 device` | Jump to the next station or device |
 | `/p3 simon` · `/p3 lamps` · `/p3 align` · `/p3 targets` | Practice one device |
+
+Try `/p3 s2`, then `/p3 t5`. Open the terminal and click the button on the active row when its moving pane turns green. A miss pauses the slider. Terminal times start when you open the board. Section times start on the first interaction.
+
+For Simon Says, watch the flashes, then repeat the sequence on the buttons. For Arrow Align, right-click each outer frame until its arrow matches the center. Finishing a section leaves you in place.
 
 ### Player settings
 
