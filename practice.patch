@@ -2860,10 +2860,10 @@ index 3faaebd..5866205 100644
      pub fn new_packet(&self) -> PlayerListItem {
 diff --git a/src/server/commands/impl/help.rs b/src/server/commands/impl/help.rs
 new file mode 100644
-index 0000000..06f2966
+index 0000000..7be1f73
 --- /dev/null
 +++ b/src/server/commands/impl/help.rs
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,65 @@
 +use crate::server::commands::{argument::Argument, command::CommandMetadata, outcome::Outcome};
 +use crate::server::player::player::Player;
 +use crate::server::world::World;
@@ -2874,8 +2874,7 @@ index 0000000..06f2966
 +    "§6RustClear §7• Clearing",
 +    "§b/mort §7Ready up  §b/newrun §7Open new run menu",
 +    "§b/term <type> §7Practice a terminal. Tab lists types.",
-+    "§b/dscore show §7View score breakdown",
-+    "§b/depthstrider §7Equip swimming boots",
++    "§b/dscore §7View score breakdown",
 +];
 +
 +const ROOM: &[&str] = &[
@@ -2931,21 +2930,23 @@ index 0000000..06f2966
 +    }
 +}
 diff --git a/src/server/commands/impl/mod.rs b/src/server/commands/impl/mod.rs
-index 50d7bdf..550e5e7 100644
+index 50d7bdf..26a3d75 100644
 --- a/src/server/commands/impl/mod.rs
 +++ b/src/server/commands/impl/mod.rs
-@@ -1 +1,4 @@
+@@ -1,3 +1,5 @@
 +pub mod session;
 +pub mod fly;
 +pub mod help;
  pub mod cnc;
-@@ -5,4 +8,3 @@ pub mod locraw;
+-pub mod depth_strider;
+ pub mod dscore;
+@@ -5,4 +7,3 @@ pub mod locraw;
  pub mod mort;
 -pub mod p3;
 -pub mod p3s;
 +pub mod pickaxe;
  pub mod practice;
-@@ -10 +12,3 @@ pub mod restart_room;
+@@ -10 +11,3 @@ pub mod restart_room;
  pub(crate) mod term;
 +
 +pub mod resetinv;
@@ -3112,7 +3113,7 @@ index 0000000..2fd6ba9
 +    }
 +}
 diff --git a/src/server/commands/mod.rs b/src/server/commands/mod.rs
-index ce2c472..56cea53 100644
+index ce2c472..a0ad45f 100644
 --- a/src/server/commands/mod.rs
 +++ b/src/server/commands/mod.rs
 @@ -1 +1,5 @@
@@ -3121,14 +3122,18 @@ index ce2c472..56cea53 100644
 +use r#impl::help::Help;
 +use r#impl::resetinv::ResetInv;
  use crate::server::commands::argument::Argument;
-@@ -8,4 +12,4 @@ use crate::server::commands::r#impl::locraw::Locraw;
+@@ -4,3 +8,2 @@ use crate::server::commands::outcome::Outcome;
+ use crate::server::commands::r#impl::cnc::Cnc;
+-use crate::server::commands::r#impl::depth_strider::DepthStrider;
+ use crate::server::commands::r#impl::dscore::DScore;
+@@ -8,4 +11,4 @@ use crate::server::commands::r#impl::locraw::Locraw;
  use crate::server::commands::r#impl::mort::Mort;
 -// use crate::server::commands::r#impl::p3::P3;
 -// use crate::server::commands::r#impl::p3s::P3S;
 +use r#impl::pickaxe::Pickaxe;
 +pub use r#impl::pickaxe::PickaxeMode;
  use crate::server::commands::r#impl::practice::Practice;
-@@ -25,3 +29,9 @@ mod outcome;
+@@ -25,6 +28,11 @@ mod outcome;
  crate::command_registry! {
 +    Help,
 +    Restart,
@@ -3138,7 +3143,10 @@ index ce2c472..56cea53 100644
      Mort,
 +    Pickaxe,
      Locraw,
-@@ -43,2 +53,10 @@ impl Command {
+     Term,
+-    DepthStrider,
+     DScore,
+@@ -43,2 +51,10 @@ impl Command {
  
 +        if matches!(parts[0], "p3" | "boss") {
 +            crate::dungeon::p3::drill::command(player,parts[0],parts.get(1).copied().unwrap_or(""));
@@ -6990,3 +6998,75 @@ index ea8f426..5aba75d 100644
      let rand = rand::rng().random_range(if typ == TerminalType::Select { 0..=15 } else { 0..=9});
 +    if let Some(run) = &mut player.p3 { run.cancel_terminal(); }
      player.current_terminal = Option::from(Terminal::new(typ, rand));
+diff --git a/src/server/commands/impl/dscore.rs b/src/server/commands/impl/dscore.rs
+index d9f9a0a..cf01d5b 100644
+--- a/src/server/commands/impl/dscore.rs
++++ b/src/server/commands/impl/dscore.rs
+@@ -1,11 +1,2 @@
+-//! Debug command for exercising F7 score logic (see `dungeon::score`).
+-//!
+-//! `death`/`puzzlefail`/`mimic`/`paul` have no real in-game trigger yet - no player death
+-//! system and no puzzle minigames exist in this codebase - so this is the only way to test
+-//! those categories end-to-end until those systems are built. `show` prints the live
+-//! breakdown without mutating anything.
+-//!
+-//! NOTE: this command declares exactly one *required* argument (the framework in
+-//! `commands/mod.rs` rejects anything with a different arg count *silently* - no feedback at
+-//! all - so `/dscore` with zero args or a typo'd action will do nothing).
++//! Show the live score by default. Only explicit debug actions change it.
+ 
+@@ -25,3 +16,4 @@ impl CommandMetadata for DScore {
+     fn run(world: &mut World, player: &mut Player, args: &[&str]) -> anyhow::Result<Outcome> {
+-        match args[0] {
++        match args.first().copied().unwrap_or("show") {
++            "show" => {},
+             "death" => world.server_mut().dungeon.record_death(),
+@@ -30,3 +22,6 @@ impl CommandMetadata for DScore {
+             "paul" => world.server_mut().dungeon.set_paul_ezpz(true),
+-            _ => {}
++            _ => {
++                player.send_message("§eUse /dscore for the breakdown or /help debug for score changes.");
++                return Ok(Outcome::Success);
++            }
+         }
+@@ -43,3 +38,3 @@ impl CommandMetadata for DScore {
+     fn arguments(_: &mut World, _: &mut Player) -> Vec<Argument> {
+-        vec![Argument::new("action", true, ACTIONS.iter().map(|s| s.to_string()).collect())]
++        vec![Argument::new("action", false, ACTIONS.iter().map(|s| s.to_string()).collect())]
+     }
+diff --git a/src/server/commands/impl/depth_strider.rs b/src/server/commands/impl/depth_strider.rs
+deleted file mode 100644
+index 6f0d727..0000000
+--- a/src/server/commands/impl/depth_strider.rs
++++ /dev/null
+@@ -1,30 +0,0 @@
+-//! Testing convenience: gives the player Diamond Boots enchanted with Depth Strider III so
+-//! they can move through water/lava quickly while trying out mob swimming behavior.
+-
+-use crate::server::commands::argument::Argument;
+-use crate::server::commands::command::CommandMetadata;
+-use crate::server::commands::outcome::Outcome;
+-use crate::server::items::Item;
+-use crate::server::player::inventory::ItemSlot;
+-use crate::server::player::player::Player;
+-use crate::server::world::World;
+-
+-/// Boots armor slot in the player's own inventory container (0=craft result, 1-4=craft grid,
+-/// 5=helmet, 6=chestplate, 7=leggings, 8=boots).
+-const BOOTS_SLOT: usize = 8;
+-
+-pub struct DepthStrider;
+-
+-impl CommandMetadata for DepthStrider {
+-    const NAME: &'static str = "depthstrider";
+-
+-    fn run(_: &mut World, player: &mut Player, _: &[&str]) -> anyhow::Result<Outcome> {
+-        player.inventory.set_slot(ItemSlot::Filled(Item::DepthStriderBoots, 1), BOOTS_SLOT);
+-        player.sync_inventory();
+-        Ok(Outcome::Success)
+-    }
+-
+-    fn arguments(_: &mut World, _: &mut Player) -> Vec<Argument> {
+-        Vec::new()
+-    }
+-}

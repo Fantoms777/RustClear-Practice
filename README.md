@@ -41,9 +41,8 @@ Type `/help` for the current mode. Use **Tab** to complete room names and termin
 | --- | --- |
 | `/mort` | Open the ready menu |
 | `/newrun` | Click the head in the party menu to generate a new dungeon |
-| `/dscore show` | Show the score breakdown |
+| `/dscore` | Show the score breakdown |
 | `/term <type>` | Practice a terminal |
-| `/depthstrider` | Equip swimming boots |
 
 ### Secret routes
 
