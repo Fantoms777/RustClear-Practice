@@ -66,7 +66,14 @@ Explore the four arenas and practice P3 mechanics. Full boss fights are outside 
 
 Try `/p3 s2`, then `/p3 t5`. Open the terminal and click the button on the active row when its moving pane turns green. A miss pauses the slider. Terminal times start when you open the board. Section times start on the first interaction.
 
-For Simon Says, watch the flashes, then repeat the sequence on the buttons. For Arrow Align, right-click each outer frame until its arrow matches the center. Finishing a section leaves you in place.
+Start at `100 116 40` facing +Z. Finish every terminal, both levers and the device in any order. The gate disappears five seconds later. Use Superboom on the gate during the countdown to open it immediately. Walk through to continue.
+
+| Device | How to finish |
+| --- | --- |
+| Simon Says | Press the start button and repeat the flashing pattern for five rounds. |
+| Lights | Light all 20 lamps. Each lever powers its own lamp and its direct neighbors. |
+| Arrow Align | Right-click the arrows on the 5×5 wall to form a path from green wool to red wool. |
+| Targets | Shoot the emerald block with the Terminator each time it moves. Hit all nine targets. |
 
 ### Player settings
 
