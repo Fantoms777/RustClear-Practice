@@ -291,14 +291,212 @@ index b0a8c2a..baa5c95 100644
 +
  
 diff --git a/src/dungeon/score.rs b/src/dungeon/score.rs
-index 486040d..84b5d06 100644
+index 486040d..7facc33 100644
 --- a/src/dungeon/score.rs
 +++ b/src/dungeon/score.rs
-@@ -129,3 +129,3 @@ impl DungeonScoreState {
+@@ -1,15 +1,3 @@
+-//! Hypixel SkyBlock Catacombs F7 score tracking.
+-//!
+-//! The four category formulas (`skill_score`/`exploration_score`/`speed_score`/`bonus_score`)
+-//! are plain functions with no dependency on `Dungeon`/`World` - easy to unit-test/tune in
+-//! isolation. `DungeonScoreState` is the per-run mutable state; `sync_exploration` recomputes
+-//! its room/secret fields from the dungeon's own `Room` data each call rather than tracking a
+-//! second, independently-incremented copy, since `Room::starred_mobs_remaining`/`found_secrets`
+-//! are already the authoritative live source for "is this room cleared"/"how many secrets".
+-//!
+-//! `deaths`/`failed_puzzles`/`mimic_killed`/`paul_ezpz` have no real trigger in this codebase
+-//! yet (no player damage/death system, no puzzle minigames, no mimic entity) - they're plain
+-//! fields with public setters (see `Dungeon::record_death` etc in `dungeon.rs`) ready to be
+-//! wired up once those systems exist, plus a `/dscore` debug command so the score breakdown
+-//! itself can be exercised without them.
++//! F7 clear practice projects the score after Blood and the boss.
++//! Both objectives are outside the playable clear, even after visiting Blood.
+ 
+@@ -20,12 +8,8 @@ const F7_FULL_SPEED_TICKS: u64 = 14 * 60 * 20;
+ 
+-pub fn skill_score(deaths: u32, failed_puzzles: u32, spirit_first_death: bool) -> u32 {
+-    let mut penalty = deaths * 2;
+-
+-    if deaths > 0 && spirit_first_death {
+-        penalty = penalty.saturating_sub(1);
++fn room_points(cleared: u32, total: u32, weight: u32) -> u32 {
++    if total == 0 {
++        0
++    } else {
++        weight * cleared.min(total) / total
+     }
+-
+-    100u32
+-        .saturating_sub(penalty + failed_puzzles * 14)
+-        .max(20)
+ }
+@@ -38,7 +22,3 @@ pub fn exploration_score(
+ ) -> u32 {
+-    let room_score = if total_rooms == 0 {
+-        0
+-    } else {
+-        (60 * cleared_rooms) / total_rooms
+-    };
++    let room_score = room_points(cleared_rooms, total_rooms, 60);
+ 
+@@ -66,5 +46,3 @@ pub fn speed_score(elapsed_ticks: u64) -> u32 {
+ pub fn bonus_score(crypts: u32, mimic_killed: bool, paul_ezpz: bool) -> u32 {
+-    crypts.min(5)
+-        + if mimic_killed { 2 } else { 0 }
+-        + if paul_ezpz { 10 } else { 0 }
++    crypts.min(5) + if mimic_killed { 2 } else { 0 } + if paul_ezpz { 10 } else { 0 }
+ }
+@@ -77,2 +55,4 @@ pub struct DungeonScoreState {
+ 
++    pub projected_rooms: u32,
++    pub unfinished_puzzles: u32,
+     pub cleared_rooms: u32,
+@@ -95,4 +75,26 @@ impl DungeonScoreState {
+ 
++    fn projected_progress(&self) -> (u32, u32) {
++        (
++            self.cleared_rooms + self.projected_rooms,
++            self.total_rooms + self.projected_rooms,
++        )
++    }
++
++    /// Odin adds Blood and boss to the numerator itself. Include them only
++    /// in the denominator here. Nearest percent minimizes room-count drift.
++    pub fn clear_percent(&self) -> u32 {
++        let (_, total) = self.projected_progress();
++        if total == 0 {
++            return 0;
++        }
++        (100 * self.cleared_rooms + total / 2) / total
++    }
++
+     pub fn skill(&self) -> u32 {
+-        skill_score(self.deaths, self.failed_puzzles, self.spirit_first_death)
++        let (done, total) = self.projected_progress();
++        let deaths = (self.deaths * 2).saturating_sub(u32::from(self.spirit_first_death));
++        let penalties = deaths + 10 * (self.unfinished_puzzles + self.failed_puzzles);
++        (20 + room_points(done, total, 80))
++            .saturating_sub(penalties)
++            .max(20)
+     }
+@@ -100,3 +102,4 @@ impl DungeonScoreState {
+     pub fn exploration(&self) -> u32 {
+-        exploration_score(self.cleared_rooms, self.total_rooms, self.secrets_found, self.total_secrets)
++        let (done, total) = self.projected_progress();
++        exploration_score(done, total, self.secrets_found, self.total_secrets)
+     }
+@@ -115,5 +118,2 @@ impl DungeonScoreState {
+ 
+-    /// Recomputes `cleared_rooms`/`total_rooms`/`secrets_found`/`total_secrets` from live room
+-    /// data. Entrance/Fairy rooms are excluded, matching `map.rs`'s own checkmark exclusion
+-    /// (they have no clear objective and are never checked off on the map either).
+     pub fn sync_exploration(&mut self, rooms: &[Room]) {
+@@ -124,4 +124,19 @@ impl DungeonScoreState {
+ 
++        self.projected_rooms = 0;
++        self.unfinished_puzzles = 0;
+         for room in rooms {
+-            if matches!(room.room_data.room_type, RoomType::Entrance | RoomType::Fairy) {
++            if matches!(room.room_data.room_type, RoomType::Blood | RoomType::Boss) {
++                self.projected_rooms = 2;
++                continue;
++            }
++            if room.room_data.room_type == RoomType::Puzzle
++                && !room.puzzle_completed
++                && !room.puzzle_failed
++            {
++                self.unfinished_puzzles += 1;
++            }
++            if matches!(
++                room.room_data.room_type,
++                RoomType::Entrance | RoomType::Fairy
++            ) {
+                 continue;
+@@ -129,3 +144,3 @@ impl DungeonScoreState {
              total_rooms += 1;
 -            if room.starred_mobs_remaining == 0 {
 +            if room.is_cleared() {
                  cleared += 1;
+@@ -142 +157,79 @@ impl DungeonScoreState {
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::dungeon::room::{room::RoomSegment, room_data::RoomData};
++
++    #[test]
++    fn one_missing_room_cannot_be_hidden_by_projected_credit() {
++        let mut score = DungeonScoreState {
++            total_rooms: 18,
++            cleared_rooms: 17,
++            projected_rooms: 2,
++            secrets_found: 45,
++            total_secrets: 50,
++            crypts: 5,
++            mimic_killed: true,
++            ..Default::default()
++        };
++        assert_eq!(score.clear_percent(), 85);
++        assert_eq!(score.total(), 296);
++        score.cleared_rooms += 1;
++        assert_eq!(score.clear_percent(), 90);
++        assert_eq!(score.total(), 303);
++        score.crypts = 2;
++        assert_eq!(score.total(), 300);
++        score.crypts = 1;
++        assert_eq!(score.total(), 299);
++    }
++
++    #[test]
++    fn entering_blood_does_not_change_the_projection() {
++        let make = |kind| {
++            let mut data = RoomData::dummy();
++            data.room_type = kind;
++            Room::new(
++                vec![RoomSegment {
++                    x: 0,
++                    z: 0,
++                    neighbours: [None; 4],
++                }],
++                &[],
++                data,
++            )
++        };
++        let mut rooms = [make(RoomType::Puzzle), make(RoomType::Blood)];
++        let mut score = DungeonScoreState::default();
++        rooms[0].entered = true;
++        score.sync_exploration(&rooms);
++        assert_eq!(score.unfinished_puzzles, 1);
++        assert_eq!(score.skill(), 63);
++        rooms[0].puzzle_completed = true;
++        score.sync_exploration(&rooms);
++        assert_eq!(score.total(), 300);
++        rooms[1].entered = true;
++        rooms[1].mobs_spawned = true;
++        score.sync_exploration(&rooms);
++        assert_eq!(score.total(), 300);
++        assert_eq!((score.cleared_rooms, score.total_rooms), (1, 1));
++    }
++
++    #[test]
++    fn odin_recovers_room_total_near_the_end() {
++        for total in 12..=32 {
++            for missing in 0..=3 {
++                let score = DungeonScoreState {
++                    total_rooms: total - 2,
++                    cleared_rooms: total - 2 - missing,
++                    projected_rooms: 2,
++                    ..Default::default()
++                };
++                let estimate = (score.cleared_rooms as f64 * 100. / score.clear_percent() as f64
++                    + 0.4)
++                    .floor();
++                assert_eq!(estimate as u32, total);
++            }
++        }
++    }
++}
 diff --git a/src/net/protocol/play/serverbound.rs b/src/net/protocol/play/serverbound.rs
 index 6d819d3..1c0f48a 100644
 --- a/src/net/protocol/play/serverbound.rs
@@ -5935,7 +6133,7 @@ index 7d010af..bee5745 100644
 -    // `/practice`-teleported rooms, Blaze most of all).
      player.server_teleport(pos, yaw, pitch, 0);
 diff --git a/src/main.rs b/src/main.rs
-index d9c9921..c3e1edf 100644
+index d9c9921..21352da 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -7,3 +7,3 @@ mod utils;
@@ -6265,12 +6463,59 @@ index d9c9921..c3e1edf 100644
 +                return Ok(None);
 +            }
          }
-@@ -911,4 +840,2 @@ async fn main() -> Result<()> {
+@@ -797,7 +726,3 @@ async fn main() -> Result<()> {
+             let score = &server.dungeon.score;
+-            let clear_percent = if score.total_rooms == 0 {
+-                0
+-            } else {
+-                (score.cleared_rooms * 100) / score.total_rooms
+-            };
++            let clear_percent = score.clear_percent();
+             // Odin's `secretPercentRegex` (`^ Secrets Found: ([\d.]+)%$`) allows a decimal point -
+@@ -869,15 +794,2 @@ async fn main() -> Result<()> {
+ 
+-            // Puzzle-done reporting, placeholder rule: a puzzle counts as solved (✔) the instant
+-            // its room is entered - real per-puzzle-type solve/fail mechanics don't exist in this
+-            // codebase yet (see `score.rs`'s own doc comment), this is just enough for
+-            // OdinClient's `DungeonListener` to have something to read. It reads two things off
+-            // the tab list (`getDungeonPuzzles`/`updateDungeonStats`, confirmed from OdinClient's
+-            // own source): one line per puzzle, ` <PuzzleName>: [<status>]` (✦ discovered/
+-            // incomplete, ✔ completed, ✖ failed - only ✔ is ever produced here, since a room is
+-            // either not entered yet or "done" under this placeholder), matched by
+-            // `puzzleRegex` against `Puzzle::displayName`; and a total count line, `Puzzles:
+-            // (N)`, matched by `puzzleCountRegex`. `puzzle_odin_display_name` maps this
+-            // codebase's room names to Odin's exact `Puzzle` enum display strings - identical for
+-            // every puzzle room name already scraped except "Blaze", which Odin's enum calls
+-            // "Higher Or Lower".
+             let puzzle_rooms: Vec<_> = server.dungeon.rooms.iter()
+@@ -892,14 +804,9 @@ async fn main() -> Result<()> {
+                 if let Some(display_name) = puzzle_odin_display_name(&room.room_data.name) {
+-                    // Odin's `puzzleRegex` (`DungeonListener.kt`) reads "✔" as Completed and
+-                    // "✖" as Failed - two genuinely distinct outcomes there, unlike the in-game
+-                    // map's checkmark (`DungeonMap::draw_room`), which shows the same glyph for
+-                    // both since a failed puzzle still counts as an explored/done room on the
+-                    // map. `room.entered` gating this whole block only tells us the room's been
+-                    // walked into, not resolved - a puzzle that's been entered but not yet
+-                    // solved or failed still shows the "done" glyph here, that placeholder gap
+-                    // predates this change and isn't part of what was reported.
+-                    // Colored per the explicit puzzle-status scheme: completed ✔ green, failed
+-                    // ✖ red (the not-yet-produced incomplete ✦ state would be yellow - see the
+-                    // doc comment above for why this placeholder never actually emits it).
+-                    let (glyph, glyph_color) = if room.puzzle_failed { ('\u{2716}', "\u{a7}c") } else { ('\u{2714}', "\u{a7}a") };
++                    let (glyph, glyph_color) = if room.puzzle_failed {
++                        ('✖', "§c")
++                    } else if room.puzzle_completed {
++                        ('✔', "§a")
++                    } else {
++                        ('✦', "§e")
++                    };
+                     server.world.player_info.set_line(slot, tab_stat_line(format!("\u{a7}7 {display_name}: \u{a7}7[{glyph_color}{glyph}\u{a7}7]")));
+@@ -911,4 +818,2 @@ async fn main() -> Result<()> {
  
 -        // this needs to be changed to work with loaded chunks, tracking last sent data per player (maybe), etc.
 -        // also needs to actually be in a vanilla adjacent way.
          for player in server.world.players.values_mut() {
-@@ -921,4 +848,7 @@ async fn main() -> Result<()> {
+@@ -921,4 +826,7 @@ async fn main() -> Result<()> {
  
 -            // Send action bar every 5 ticks
 -            if player.ticks_existed % 5 == 0 {
@@ -6280,7 +6525,7 @@ index d9c9921..c3e1edf 100644
 +            if player.p3.is_some() { crate::dungeon::p3::drill::tick(player); }
 +            else if player.ticks_existed % 5 == 0 {
                  let stats = &player.dungeon_stats;
-@@ -992,81 +922,4 @@ async fn main() -> Result<()> {
+@@ -992,81 +900,4 @@ async fn main() -> Result<()> {
  
 -            let chunk_x = (player.position.x.floor() as i32) >> 4;
 -            let chunk_z = (player.position.z.floor() as i32) >> 4;
@@ -6364,32 +6609,40 @@ index d9c9921..c3e1edf 100644
 +            // Every player retains this small instance. Only send actual changes.
 +            server.world.chunk_grid.copy_updates(&mut player.packet_buffer);
  
-@@ -1120,4 +973,4 @@ async fn main() -> Result<()> {
+@@ -1120,4 +951,4 @@ async fn main() -> Result<()> {
                          player.write_packet(&DisplayScoreboard {
 -                            position: -1, // -1 means hide the scoreboard
 -                            score_name: "SBScoreboard".into(),
 +                            position: 1, // clear the sidebar using an empty objective
 +                            score_name: "".into(),
                          });
-@@ -1144,4 +997,4 @@ async fn main() -> Result<()> {
+@@ -1144,4 +975,4 @@ async fn main() -> Result<()> {
                  player.write_packet(&DisplayScoreboard {
 -                    position: -1, // -1 means hide the scoreboard
 -                    score_name: "SBScoreboard".into(),
 +                    position: 1, // clear sidebar
 +                    score_name: "".into(),
                  });
-@@ -1260,3 +1113,4 @@ async fn main() -> Result<()> {
+@@ -1260,3 +1091,4 @@ async fn main() -> Result<()> {
                          };
 -                        // TODO: display correct keys
 +                        let wither = server.dungeon.keys.wither;
 +                        let blood = if server.dungeon.keys.blood > 0 { "§a✔" } else { "§c✖" };
                          //
-@@ -1277,3 +1131,3 @@ async fn main() -> Result<()> {
+@@ -1270,10 +1102,6 @@ async fn main() -> Result<()> {
+                         let score = &server.dungeon.score;
+-                        let clear_percent = if score.total_rooms == 0 {
+-                            0
+-                        } else {
+-                            (score.cleared_rooms * 100) / score.total_rooms
+-                        };
++                        let clear_percent = score.clear_percent();
+                         let cleared_rooms = score.cleared_rooms;
                          sidebar_lines.push(formatdoc! {r#"
 -                            Keys: §c■ §c✖ §8■ §a0x
 +                            Keys: §c■ {blood} §8■ §a{wither}x
                              Time Elapsed: §a{time}
-@@ -1331,5 +1185,3 @@ async fn main() -> Result<()> {
+@@ -1331,5 +1159,3 @@ async fn main() -> Result<()> {
          }
 -        for chunk in &mut server.world.chunk_grid.chunks {
 -            chunk.packet_buffer = PacketBuffer::new();
@@ -7523,7 +7776,7 @@ index ea8f426..5aba75d 100644
 +    if let Some(run) = &mut player.p3 { run.cancel_terminal(); }
      player.current_terminal = Option::from(Terminal::new(typ, rand));
 diff --git a/src/server/commands/impl/dscore.rs b/src/server/commands/impl/dscore.rs
-index d9f9a0a..9bf9217 100644
+index d9f9a0a..7ab962a 100644
 --- a/src/server/commands/impl/dscore.rs
 +++ b/src/server/commands/impl/dscore.rs
 @@ -1,12 +1 @@
@@ -7544,7 +7797,7 @@ index d9f9a0a..9bf9217 100644
 -const ACTIONS: &[&str] = &["show", "death", "puzzlefail", "mimic", "paul"];
 -
  pub struct DScore;
-@@ -24,11 +11,3 @@ impl CommandMetadata for DScore {
+@@ -24,12 +11,12 @@ impl CommandMetadata for DScore {
  
 -    fn run(world: &mut World, player: &mut Player, args: &[&str]) -> anyhow::Result<Outcome> {
 -        match args[0] {
@@ -7553,11 +7806,20 @@ index d9f9a0a..9bf9217 100644
 -            "mimic" => world.server_mut().dungeon.record_mimic_killed(),
 -            "paul" => world.server_mut().dungeon.set_paul_ezpz(true),
 -            _ => {}
--        }
--
 +    fn run(world: &mut World, player: &mut Player, _: &[&str]) -> anyhow::Result<Outcome> {
-         let score = &world.server_mut().dungeon.score;
-@@ -43,3 +22,3 @@ impl CommandMetadata for DScore {
++        let dungeon = &world.server_mut().dungeon;
++        let mut score = dungeon.score.clone();
++        score.sync_exploration(&dungeon.rooms);
++        if score.projected_rooms > 0 {
++            player.send_message(&format!(
++                "§bProjected after Blood and boss §7• Rooms §f{}/{} §7• Secrets §f{}/{}",
++                score.cleared_rooms, score.total_rooms, score.secrets_found, score.total_secrets
++            ));
+         }
+-
+-        let score = &world.server_mut().dungeon.score;
+         player.send_message(&format!(
+@@ -43,3 +30,3 @@ impl CommandMetadata for DScore {
      fn arguments(_: &mut World, _: &mut Player) -> Vec<Argument> {
 -        vec![Argument::new("action", true, ACTIONS.iter().map(|s| s.to_string()).collect())]
 +        vec![]

@@ -41,7 +41,7 @@ Type `/help` for the current mode. Use **Tab** to complete room names and termin
 | --- | --- |
 | `/mort` | Open the ready menu |
 | `/newrun` | Click the head in the party menu to generate a new dungeon |
-| `/dscore` | Show the score breakdown |
+| `/dscore` | Show room and secret counts and the projected score after Blood and the boss |
 | `/term <type>` | Practice a terminal |
 
 Wither and Blood keys go straight to the party when you clear the room leading to a locked door. Check the sidebar for available keys. Right-click a door to spend one.
