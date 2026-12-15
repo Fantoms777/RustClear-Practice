@@ -44,6 +44,8 @@ Type `/help` for the current mode. Use **Tab** to complete room names and termin
 | `/dscore` | Show the score breakdown |
 | `/term <type>` | Practice a terminal |
 
+Wither and Blood keys go straight to the party when you clear the room leading to a locked door. Check the sidebar for available keys. Right-click a door to spend one.
+
 ### Secret routes
 
 Use `/practice <room> <door> <secrets>`. Choose `north`, `east`, `south`, `west` or `random`. The timer starts when you move and ends at your secret target. Use `/rs` to retry from the same entrance.

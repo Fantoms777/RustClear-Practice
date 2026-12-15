@@ -148,7 +148,7 @@ index b8f7321..ed56ea7 100644
 +            }
              // Register the lever as an interactable block
 diff --git a/src/dungeon/room/secrets.rs b/src/dungeon/room/secrets.rs
-index cde419c..86edaa8 100644
+index cde419c..eeff689 100644
 --- a/src/dungeon/room/secrets.rs
 +++ b/src/dungeon/room/secrets.rs
 @@ -3,3 +3,3 @@ use crate::server::block::block_position::BlockPos;
@@ -156,6 +156,131 @@ index cde419c..86edaa8 100644
 -use crate::server::entity::entity::{Entity, EntityImpl, EntityId, NoEntityImpl};
 +use crate::server::entity::entity::{Entity, EntityImpl, NoEntityImpl};
  use crate::server::entity::entity_metadata::{EntityMetadata, EntityVariant};
+@@ -714,15 +714,5 @@ impl EntityImpl for EssenceEntityImpl {
+ 
+-/// What a `PickupEntityImpl` gives the player: a Wither/Blood Door key (a boolean flag, not a
+-/// real inventory item), Superboom TNT (a real stackable inventory item), or a random Dungeon
+-/// Blessing (see `dungeon::blessings`). Wither/Blood also double as which `DoorType` they gate -
+-/// the rest aren't tied to any door.
+-///
+-/// `Blessing` is granted on room clear alongside a guaranteed `Tnt` (see
+-/// `Dungeon::grant_room_clear_rewards`) - "like how wither keys drop on last mob" - reusing this
+-/// same walk-up-and-touch pickup mechanism rather than the timer-based `EssenceEntityImpl` a
+-/// blessing chest's own reveal uses, since that's specifically what was asked for.
++/// Physical rewards. Door keys are credited directly to the run.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum PickupKind {
+-    Wither,
+-    Blood,
+     Tnt,
+@@ -732,11 +722,2 @@ pub enum PickupKind {
+ impl PickupKind {
+-    /// `None` for everything except the two real door keys - see the type-level doc comment.
+-    pub fn door_type(self) -> Option<crate::dungeon::door::DoorType> {
+-        match self {
+-            PickupKind::Wither => Some(crate::dungeon::door::DoorType::WITHER),
+-            PickupKind::Blood => Some(crate::dungeon::door::DoorType::BLOOD),
+-            PickupKind::Tnt | PickupKind::Blessing(_) => None,
+-        }
+-    }
+-
+     /// Floating nametag text, and also what's used mid-sentence in the "has obtained" message
+@@ -746,4 +727,2 @@ impl PickupKind {
+         match self {
+-            PickupKind::Wither => "\u{a7}8Wither Key".to_string(),
+-            PickupKind::Blood => "\u{a7}cBlood Key".to_string(),
+             PickupKind::Tnt => "\u{a7}9Superboom TNT".to_string(),
+@@ -753,28 +732,2 @@ impl PickupKind {
+ 
+-    /// Personal follow-up lines sent only to the picker, not broadcast - empty for anything that
+-    /// doesn't need "how to use this" instructions (only the two real keys do).
+-    ///
+-    /// Each kind is a single combined string, not two - Skytils' `DungeonListener.keyPickupRegex`
+-    /// (`§r§e§lRIGHT CLICK §r§7on §r§7.+?§r§7 to open it\. This key can only be used to open
+-    /// §r§a(?<num>\d+)§r§7 door!§r`, confirmed from Skytils' own source) matches against one
+-    /// packet's `formattedText` as a whole - this used to be sent as two separate
+-    /// `player.send_message` calls (two packets), so neither one alone ever contained the full
+-    /// "RIGHT CLICK...to open it. This key can...door!" span the regex needs, and Skytils'
+-    /// `DungeonInfo.keys` counter (which drives the "you have a key, door outline turns green"
+-    /// state) never incremented. Also needed the `§r` reset codes the regex requires at each
+-    /// style change - real Hypixel's message is built from styled chat-component siblings, which
+-    /// the client's `getFormattedText()` auto-inserts `§r` between; a flat legacy-code string has
+-    /// to add those explicitly to reproduce the exact same text.
+-    fn extra_messages(self) -> &'static [&'static str] {
+-        match self {
+-            PickupKind::Wither => &[
+-                "\u{a7}r\u{a7}e\u{a7}lRIGHT CLICK \u{a7}r\u{a7}7on \u{a7}r\u{a7}7a \u{a7}8Wither Door\u{a7}r\u{a7}7 to open it. This key can only be used to open \u{a7}r\u{a7}a1\u{a7}r\u{a7}7 door!\u{a7}r",
+-            ],
+-            PickupKind::Blood => &[
+-                "\u{a7}r\u{a7}e\u{a7}lRIGHT CLICK \u{a7}r\u{a7}7on \u{a7}r\u{a7}7the \u{a7}cBLOOD DOOR\u{a7}r\u{a7}7 to open it. This key can only be used to open \u{a7}r\u{a7}a1\u{a7}r\u{a7}7 door!\u{a7}r",
+-            ],
+-            PickupKind::Tnt | PickupKind::Blessing(_) => &[],
+-        }
+-    }
+-
+     /// Bare base64 `Value` (no `Signature`) for `ItemStack::set_skull_owner` - same unsigned-skull
+@@ -784,4 +737,2 @@ impl PickupKind {
+         match self {
+-            PickupKind::Wither => "ewogICJ0aW1lc3RhbXAiIDogMTYwMzYxMDQ0MzU4MywKICAicHJvZmlsZUlkIiA6ICIzM2ViZDMyYmIzMzk0YWQ5YWM2NzBjOTZjNTQ5YmE3ZSIsCiAgInByb2ZpbGVOYW1lIiA6ICJEYW5ub0JhbmFubm9YRCIsCiAgInNpZ25hdHVyZVJlcXVpcmVkIiA6IHRydWUsCiAgInRleHR1cmVzIiA6IHsKICAgICJTS0lOIiA6IHsKICAgICAgInVybCIgOiAiaHR0cDovL3RleHR1cmVzLm1pbmVjcmFmdC5uZXQvdGV4dHVyZS9lNDllYzdkODJiMTQxNWFjYWUyMDU5Zjc4Y2QxZDE3NTRiOWRlOWIxOGNhNTlmNjA5MDI0YzRhZjg0M2Q0ZDI0IgogICAgfQogIH0KfQ==",
+-            PickupKind::Blood => "eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvNmU1Y2Y3ZjJlMGY2YjE2N2IwYjZmZDBjNGFjMTZjYTcwZTRjNWM4MTFiOGQ1YWQwZWVkMmUzYWE2ZGQyYjcifX19",
+             // Same shared texture the blessing-chest reveal itself uses for all 4 types
+@@ -799,3 +750,3 @@ impl PickupKind {
+         match self {
+-            PickupKind::Wither | PickupKind::Blood | PickupKind::Blessing(_) => {
++            PickupKind::Blessing(_) => {
+                 let mut skull = ItemStack {
+@@ -818,22 +769,4 @@ impl PickupKind {
+ 
+-    /// Applies the actual effect to `player` - a boolean flag for either key. TNT and Blessing
+-    /// are both purely cosmetic props with no direct player-state effect: TNT has nothing to
+-    /// grant at all, and a blessing's real "effect" is the DUNGEON BUFF! chat announcement (this
+-    /// project has no stat system to actually apply a buff to), handled as a special case in
+-    /// `PickupEntityImpl::tick` instead of here.
+-    fn apply(self, player: &mut Player) {
+-        match self {
+-            PickupKind::Wither => player.has_wither_key = true,
+-            PickupKind::Blood => player.has_blood_key = true,
+-            PickupKind::Tnt | PickupKind::Blessing(_) => {}
+-        }
+-    }
+ }
+ 
+-/// Not a `DungeonSecret` (nothing in `secrets.json` describes any of these) - spawned
+-/// dynamically by `Dungeon::maybe_grant_door_key` (see `dungeon.rs`) whenever the room leading to
+-/// a Wither or Blood Door has no starred mobs left, and picked up by simple proximity like
+-/// `SecretItemEntityImpl` rather than following the `DungeonSecret`/obtained-flag flow. Lives
+-/// here anyway since it reuses `EssenceEntityImpl`'s equipment approach (an item worn by an
+-/// invisible armor stand) and this file already has all the NBT/AABB imports.
+ pub struct PickupEntityImpl {
+@@ -903,3 +836,3 @@ impl EntityImpl for PickupEntityImpl {
+         } else {
+-            let key_aabb = AABB::new(
++            let pickup_aabb = AABB::new(
+                 DVec3::new(
+@@ -916,3 +849,3 @@ impl EntityImpl for PickupEntityImpl {
+             world.players.iter()
+-                .find(|(_, player)| player.collision_aabb().intersects(&key_aabb))
++                .find(|(_, player)| player.collision_aabb().intersects(&pickup_aabb))
+                 .map(|(id, _)| *id)
+@@ -923,10 +856,2 @@ impl EntityImpl for PickupEntityImpl {
+ 
+-        self.kind.apply(player);
+-
+-        // No `CollectItem` packet here, per explicit correction - that packet is what makes the
+-        // vanilla client animate the item visibly flying to the player over the next few ticks;
+-        // a wither/blood key, TNT, or blessing pickup is a real, instant grab with no such flight,
+-        // confirmed real. `entity.item.pickup`'s legacy equivalent, at the real captured
+-        // volume/pitch (not `SecretItemEntityImpl`'s quieter/higher-pitched "plop" - that one's
+-        // unrelated and untouched).
+         player.write_packet(&SoundEffect {
+@@ -957,7 +882,2 @@ impl EntityImpl for PickupEntityImpl {
+ 
+-            if let Some(player) = world.players.get_mut(&player_id) {
+-                for line in kind.extra_messages() {
+-                    player.send_message(line);
+-                }
+-            }
+         }
 diff --git a/src/dungeon/room/secrets_loader.rs b/src/dungeon/room/secrets_loader.rs
 index b0a8c2a..baa5c95 100644
 --- a/src/dungeon/room/secrets_loader.rs
@@ -579,20 +704,15 @@ index ad9d4c6..cf1ab65 100644
 +    assert_eq!(w.entities_for_removal.iter().filter(|&&e| e == id).count(),1);
 +}
 diff --git a/src/server/entity/dungeon_mobs/spawner.rs b/src/server/entity/dungeon_mobs/spawner.rs
+index 5749eec..18f7de5 100644
 --- a/src/server/entity/dungeon_mobs/spawner.rs
 +++ b/src/server/entity/dungeon_mobs/spawner.rs
-@@ -25,7 +25,7 @@
- use crate::server::entity::spawn_equipped::{send_equipment_packets, spawn_following_nametag, AISuspended, AttackCooldown, CombatState};
- use crate::server::items::item_stack::{ItemStack, ItemStackExt};
+@@ -27,3 +27,3 @@ use crate::server::items::item_stack::{ItemStack, ItemStackExt};
  use crate::server::player::player::{GameProfile, GameProfileProperty, Player};
 -use crate::server::player::scoreboard::CREATE_TEAM;
 +use crate::server::player::scoreboard::ADD_PLAYER;
  use crate::server::utils::chat_component::chat_component_text::ChatComponentTextBuilder;
- use crate::server::utils::dvec3::DVec3;
- use crate::server::utils::player_list::player_profile::{GameType, PlayerData, GRAY, GRAY_SIG};
-@@ -36,27 +36,76 @@
- use std::collections::{BTreeMap, HashMap};
- use uuid::Uuid;
+@@ -38,21 +38,54 @@ use uuid::Uuid;
  
 -/// Loads this room's recorded mob data (if any) and spawns one of its observed layouts.
 -///
@@ -608,7 +728,7 @@ diff --git a/src/server/entity/dungeon_mobs/spawner.rs b/src/server/entity/dunge
 +    matches!(DungeonMobType::from_full_name(&mob.full_name),
 +        Some(LostAdventurer | FrozenAdventurer | AngryArchaeologist | ShadowAssassin))
 +}
- 
++
 +#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 +enum Layout {
 +    Incidental,
@@ -634,7 +754,7 @@ diff --git a/src/server/entity/dungeon_mobs/spawner.rs b/src/server/entity/dunge
 +        _ => Layout::Mixed,
 +    }
 +}
-+
+ 
 +// Some visits only recorded stragglers. Prefer a complete solo miniboss
 +// capture when available, keeping every star in the selected run intact.
 +fn choose_layout(name: &str, id: &str) -> Option<Vec<&'static MobSpawnJson>> {
@@ -659,16 +779,15 @@ diff --git a/src/server/entity/dungeon_mobs/spawner.rs b/src/server/entity/dunge
 -    for spawn in &by_run[&chosen] {
 +    for spawn in mobs {
          spawn_single_mob(world, room_index, room, corner, spawn);
-+    }
-+}
-+
+@@ -61,2 +94,18 @@ pub fn spawn_room_mobs(world: &mut World, room_index: usize, room: &Room) {
+ 
 +#[test]
 +fn recorded_key_layouts() {
 +    for name in ["Market", "Flags", "Mossy", "Red Blue", "Well", "Rails", "Supertall"] {
 +        let mobs = choose_layout(name, "").unwrap();
 +        assert_eq!(mobs.iter().filter(|m| m.is_starred).count(), 1, "{name}");
 +        assert!(mobs.iter().any(|m| m.is_starred && is_miniboss(m)), "{name}");
-     }
++    }
 +    for id in ["246,102", "210,66"] {
 +        assert!(!choose_layout("Default", id).into_iter().flatten().any(is_miniboss));
 +    }
@@ -676,33 +795,23 @@ diff --git a/src/server/entity/dungeon_mobs/spawner.rs b/src/server/entity/dunge
 +    assert!(mixed.iter().any(|m| m.is_starred && is_miniboss(m)));
 +    assert!(mixed.iter().any(|m| m.is_starred && !is_miniboss(m)));
 +    assert!(choose_layout("Altar", "").unwrap().iter().filter(|m| m.is_starred).count() > 1);
- }
- 
++}
++
  fn spawn_single_mob(world: &mut World, room_index: usize, room: &Room, corner: BlockPos, spawn: &MobSpawnJson) {
-@@ -113,9 +162,6 @@
-     // name gets `NoEntityImpl`, which can never be killed - counting it toward the room's
-     // clear requirement would make the room uncheckable forever).
+@@ -115,5 +164,2 @@ fn spawn_single_mob(world: &mut World, room_index: usize, room: &Room, corner: B
      let counts_toward_clear = spawn.is_starred && archetype.is_some();
 -    if counts_toward_clear {
 -        world.server_mut().dungeon.rooms[room_index].starred_mobs_remaining += 1;
 -    }
  
-     // Fels doesn't start as a live, wandering mob - it lies dormant as an "Enderman head on
-     // the floor" marker until a player stumbles right on top of it, per the corrected
-@@ -247,6 +293,10 @@
- 
-     if counts_toward_clear {
+@@ -249,2 +295,6 @@ pub(crate) fn spawn_active_mob(
          world.entity_starred_mob_room.insert(entity_id, room_index);
 +        // Fels already reserved its slot when its marker spawned.
 +        if archetype != Some(DungeonMobType::Fels) {
 +            world.server_mut().dungeon.rooms[room_index].starred_mobs_remaining += 1;
 +        }
      }
- 
-     if let Some(archetype) = archetype {
-@@ -861,16 +911,16 @@
-             players: vec![&player_data],
-         });
+@@ -863,5 +913,5 @@ impl EntityImpl for DungeonPlayerMobImpl {
  
 -        let team_name = format!("dmob{}", entity.id);
 +        let team_name = "npc_hide";
@@ -710,36 +819,24 @@ diff --git a/src/server/entity/dungeon_mobs/spawner.rs b/src/server/entity/dunge
 -            name: SizedString::truncated(&team_name),
 +            name: SizedString::truncated(team_name),
              display_name: SizedString::truncated(""),
-             prefix: SizedString::truncated(""),
-             suffix: SizedString::truncated(""),
-             name_tag_visibility: SizedString::truncated("never"),
-             color: 0,
+@@ -872,3 +922,3 @@ impl EntityImpl for DungeonPlayerMobImpl {
              players: vec![SizedString::truncated(&self.username)],
 -            action: CREATE_TEAM,
 +            action: ADD_PLAYER,
              friendly_flags: 0,
-         });
-     }
-@@ -973,6 +1023,9 @@
- 
-     let Ok(entity_id) = world.spawn_entity(marker_pos, metadata, marker_impl) else { return };
+@@ -975,2 +1025,5 @@ fn spawn_fels_marker(
  
 +    if counts_toward_clear {
 +        world.server_mut().dungeon.rooms[room_index].starred_mobs_remaining += 1;
 +    }
      let head_equipment = Equipment { helmet: Some(fels_marker_head()), ..Default::default() };
-     let chunk_x = (marker_pos.x.floor() as i32) >> 4;
-     let chunk_z = (marker_pos.z.floor() as i32) >> 4;
-@@ -1034,4 +1087,41 @@
-             None,
-         );
-     }
-+}
+@@ -1037 +1090,42 @@ impl EntityImpl for FelsMarkerImpl {
+ }
 +
 +#[test]
 +fn miniboss_blocks_key_and_score_until_killed() {
 +    use crate::dungeon::{door::{Door, DoorType}, dungeon::Dungeon,
-+        room::{room::RoomSegment, room_data::RoomData, secrets::PickupKind}};
++        room::{room::RoomSegment, room_data::RoomData}};
 +    use crate::server::{server::Server, block::{block_parameter::Axis, blocks::Blocks}};
 +    let room = |x| Room::new(vec![RoomSegment { x, z: 0, neighbours: [None;4] }], &[], RoomData::dummy());
 +    let door = Door { x: -169, z: -185, direction: Axis::X, door_type: DoorType::WITHER,
@@ -760,18 +857,22 @@ diff --git a/src/server/entity/dungeon_mobs/spawner.rs b/src/server/entity/dunge
 +    assert!(!s.world.entities_for_removal.contains(&id));
 +    s.dungeon.rooms[0].entered = true;
 +    s.world.entity_mob_ai.get_mut(&id).unwrap().room_entered = true;
-+    assert!(!s.dungeon.maybe_grant_door_key(0, None, PickupKind::Wither));
++    s.dungeon.update_map_for_room(0);
++    assert!(!s.dungeon.doors[0].key_granted);
 +    s.dungeon.score.sync_exploration(&s.dungeon.rooms);
 +    assert_eq!(s.dungeon.score.cleared_rooms, 0);
 +    crate::server::entity::dungeon_mobs::ai::combat::kill_mob(&mut s.world, id);
 +    assert!(s.dungeon.doors[0].key_granted);
-+    assert!(!s.dungeon.maybe_grant_door_key(0, None, PickupKind::Wither));
++    assert_eq!(s.dungeon.keys.wither, 1);
++    s.dungeon.update_map_for_room(0);
++    assert_eq!(s.dungeon.keys.wither, 1);
 +    s.dungeon.score.sync_exploration(&s.dungeon.rooms);
 +    assert_eq!(s.dungeon.score.cleared_rooms, 1);
 +    s.dungeon.doors[0].key_granted = false;
 +    s.dungeon.doors[0].opened = true;
-+    assert!(!s.dungeon.maybe_grant_door_key(0, None, PickupKind::Wither));
- }
++    s.dungeon.update_map_for_room(0);
++    assert!(!s.dungeon.doors[0].key_granted);
++}
 diff --git a/src/server/entity/player_skin_bits.rs b/src/server/entity/player_skin_bits.rs
 index fdbbbfb..3527973 100644
 --- a/src/server/entity/player_skin_bits.rs
@@ -2126,12 +2227,17 @@ index 25ef766..38e3575 100644
 +    assert_eq!(&png[16..24], &[0,0,0,64,0,0,0,64]);
 +}
 diff --git a/src/dungeon/door.rs b/src/dungeon/door.rs
-index 5a28ff5..49cffae 100644
+index 5a28ff5..81f1464 100644
 --- a/src/dungeon/door.rs
 +++ b/src/dungeon/door.rs
-@@ -57,6 +57,11 @@ pub struct Door {
- }
+@@ -44,5 +44,3 @@ pub struct Door {
  
+-    /// Wither-door-only: whether a Wither Key has already been spawned/granted for this door -
+-    /// only one key should ever be produced per door (either from the last starred mob dying in
+-    /// the room leading to it, or immediately on room entry if that room has none).
++    /// A locked door can contribute at most one key per run.
+     pub key_granted: bool,
+@@ -59,2 +57,7 @@ pub struct Door {
  impl Door {
 +    /// The three-by-three opening carved by load_into_world.
 +    pub fn contains_opening(&self, x: i32, z: i32) -> bool {
@@ -2139,8 +2245,6 @@ index 5a28ff5..49cffae 100644
 +    }
 +
  
-     pub fn load_into_world(
-         &self,
 diff --git a/src/server/items/mod.rs b/src/server/items/mod.rs
 index 9bfb8ef..afc1539 100644
 --- a/src/server/items/mod.rs
@@ -2662,68 +2766,219 @@ index 362986e..7cccae6 100644
 \ No newline at end of file
 +}
 diff --git a/src/dungeon/dungeon.rs b/src/dungeon/dungeon.rs
-index 90572af..b6a115a 100644
+index 90572af..e13810f 100644
 --- a/src/dungeon/dungeon.rs
 +++ b/src/dungeon/dungeon.rs
-@@ -581,2 +581,3 @@ impl Dungeon {
+@@ -24,6 +24,2 @@ use std::collections::HashMap;
+ 
+-/// Spawns one `PickupEntityImpl` (Wither Key, Blood Key, or Superboom TNT) at `pos` plus its
+-/// following nametag. Shared by `Dungeon::maybe_grant_door_key`'s method and its inlined copy in
+-/// `tick()`'s room-discovery loop (both need identical spawn+nametag boilerplate for the key
+-/// itself and its TNT companion).
+ pub(crate) fn spawn_pickup(world: &mut world::World, pos: DVec3, kind: PickupKind) {
+@@ -76,2 +72,3 @@ pub struct Dungeon {
+     pub doors: Vec<Door>,
++    pub keys: crate::dungeon::keys::DoorKeys,
+     pub rooms: Vec<Room>,
+@@ -222,2 +219,3 @@ impl Dungeon {
+             doors,
++            keys: Default::default(),
+             rooms,
+@@ -581,2 +579,3 @@ impl Dungeon {
  
 +        if grid_x >= 6 || grid_z >= 6 { return None; }
          let entry = self.room_grid.get(grid_x + (grid_z * 6));
-@@ -587,4 +588,4 @@ impl Dungeon {
+@@ -587,4 +586,4 @@ impl Dungeon {
          self.get_room_at(
 -            player.position.x as i32,
 -            player.position.z as i32
 +            player.position.x.floor() as i32,
 +            player.position.z.floor() as i32
          )
-@@ -632,3 +633,3 @@ impl Dungeon {
-         let Some(room) = self.rooms.get(room_index) else { return false; };
+@@ -596,2 +595,3 @@ impl Dungeon {
+         
++        self.keys.grant(&self.rooms[room_index], &mut self.doors, &mut server.world);
+         // Redraw the room on the map
+@@ -619,88 +619,10 @@ impl Dungeon {
+ 
+-    /// Checks whether `room_index`'s starred mobs are all dead and, if the room leads to a
+-    /// not-yet-granted door of `kind`'s type (Wither or Blood - never call this with `Tnt`, it
+-    /// has no door of its own and is spawned as a companion below instead), spawns that key plus
+-    /// a Superboom TNT right next to it. Called both from `combat.rs::kill_mob` right after a
+-    /// room's last starred mob dies - passing `death_pos` so the key spawns where that mob
+-    /// actually died, not at the door - and from the room-discovery loop below for rooms that
+-    /// start at 0 starred mobs (nothing died, so `death_pos` is `None` and the key spawns in the
+-    /// room instead, the only position that makes sense when there was nothing to kill).
+-    /// Returns whether a key (and its companion TNT) was actually spawned - `false` for any
+-    /// early-out (room not cleared, no matching un-granted door). `Dungeon::grant_room_clear_rewards`
+-    /// uses this to avoid dropping a *second*, redundant TNT on top of a key room's own one.
+-    pub fn maybe_grant_door_key(&mut self, room_index: usize, death_pos: Option<DVec3>, kind: PickupKind) -> bool {
+-        let Some(room) = self.rooms.get(room_index) else { return false; };
 -        if room.starred_mobs_remaining != 0 {
-+        if !room.combat_complete() {
-             return false;
-@@ -645,3 +646,3 @@ impl Dungeon {
-                 if let Some(door) = self.doors.get(neighbour.door_index) {
+-            return false;
+-        }
+-        let Some(wanted_door_type) = kind.door_type() else { return false; };
+-
+-        // Also remembers which segment matched, not just the door - a spawn position built from
+-        // the door's own coordinates lands literally inside the door frame (confirmed by
+-        // testing), so the no-starred-mobs fallback below uses the segment's world position
+-        // instead, landing somewhere inside the actual room rather than in the doorway.
+-        let mut matched_door: Option<(usize, usize, usize)> = None; // (door_index, segment_x, segment_z)
+-        'find_door: for segment in &room.segments {
+-            for neighbour in segment.neighbours.iter().flatten() {
+-                if let Some(door) = self.doors.get(neighbour.door_index) {
 -                    if door.door_type == wanted_door_type && !door.key_granted {
-+                    if door.door_type == wanted_door_type && !door.opened && !door.key_granted {
-                         matched_door = Some((neighbour.door_index, segment.x, segment.z));
-@@ -694,3 +695,3 @@ impl Dungeon {
+-                        matched_door = Some((neighbour.door_index, segment.x, segment.z));
+-                        break 'find_door;
+-                    }
+-                }
+-            }
+-        }
+-
+-        let Some((door_index, segment_x, segment_z)) = matched_door else { return false; };
+-        self.doors[door_index].key_granted = true;
+-        let mut spawn_pos = death_pos.unwrap_or_else(|| {
+-            // Center of the matched 32x32 room segment - same grid math `main.rs`/`dungeon.rs`
+-            // use elsewhere to turn a world position into a segment index, just inverted.
+-            DVec3::new(
+-                DUNGEON_ORIGIN.0 as f64 + segment_x as f64 * 32.0 + 16.0,
+-                71.0,
+-                DUNGEON_ORIGIN.1 as f64 + segment_z as f64 * 32.0 + 16.0,
+-            )
+-        });
+-        spawn_pos.y -= 1.0;
+-
+-        let server = self.server_mut();
+-        spawn_pickup(&mut server.world, spawn_pos, kind);
+-        // TNT always accompanies whichever key was just granted - "right on the block next to
+-        // it" per spec, so a flat 1-block nudge on X is enough distinction without needing any
+-        // room-shape awareness.
+-        let tnt_pos = DVec3::new(spawn_pos.x + 1.0, spawn_pos.y, spawn_pos.z);
+-        spawn_pickup(&mut server.world, tnt_pos, PickupKind::Tnt);
+-        true
+-    }
+-
+-    /// Called once per room, right alongside `maybe_grant_door_key`, at the same "room just
+-    /// cleared" moment (`combat.rs::kill_mob`, the instant `starred_mobs_remaining` reaches 0) -
+-    /// but unconditional, not gated on a Wither/Blood door existing. Real Hypixel behavior:
+-    /// clearing a room always drops at least a Superboom TNT on the last mob, with a real chance
+-    /// of a random Dungeon Blessing dropping alongside it. The two rolls are independent, so
+-    /// either, both, or neither can happen on top of the always-guaranteed TNT.
+-    ///
+-    /// `key_tnt_already_dropped` - `maybe_grant_door_key` already drops its own companion TNT
+-    /// right next to a granted Wither/Blood key, at the exact same "room cleared" moment this
+-    /// runs at. Without this, a key room ended up with *two* TNTs (one from each function) -
+-    /// pass `true` (from `granted_wither || granted_blood`, whichever `maybe_grant_door_key`
+-    /// call actually succeeded) to skip this function's own guaranteed one in that case; the
+-    /// blessing roll below still rolls independently either way, real Hypixel doesn't tie that to
+-    /// whether the room happens to have a key door. Its spawn offset is on the Z axis specifically
+-    /// (not X, like the key/its own TNT use) so it can never land on top of either of those even
+-    /// when both this function's TNT and a key's are skipped/present in the same room.
+-    pub fn grant_room_clear_rewards(&mut self, room_index: usize, death_pos: DVec3, key_tnt_already_dropped: bool) {
++    /// Only TNT and blessings remain physical drops.
++    pub fn grant_room_clear_rewards(&mut self, room_index: usize, death_pos: DVec3) {
          let Some(room) = self.rooms.get(room_index) else { return; };
 -        if room.starred_mobs_remaining != 0 {
-+        if !room.combat_complete() {
-             return;
-@@ -1089,4 +1090,4 @@ impl Dungeon {
+-            return;
+-        }
+-
++        if !room.combat_complete() { return; }
+         let mut spawn_pos = death_pos;
+         spawn_pos.y -= 1.0;
+-
+         let server = self.server_mut();
+-        if !key_tnt_already_dropped {
+-            spawn_pickup(&mut server.world, spawn_pos, PickupKind::Tnt);
+-        }
++        spawn_pickup(&mut server.world, spawn_pos, PickupKind::Tnt);
+ 
+@@ -1089,4 +1011,4 @@ impl Dungeon {
                      // Calculate room index manually to avoid borrowing self
 -                    let x_i32 = x as i32;
 -                    let z_i32 = z as i32;
 +                    let x_i32 = x.floor() as i32;
 +                    let z_i32 = z.floor() as i32;
                      let room_index = if x_i32 < crate::dungeon::dungeon::DUNGEON_ORIGIN.0 || z_i32 < crate::dungeon::dungeon::DUNGEON_ORIGIN.1 {
-@@ -1096,3 +1097,3 @@ impl Dungeon {
+@@ -1096,3 +1018,3 @@ impl Dungeon {
                          let grid_z = ((z_i32 - crate::dungeon::dungeon::DUNGEON_ORIGIN.1) / 32) as usize;
 -                        room_grid.get(grid_x + (grid_z * 6)).and_then(|e| *e)
 +                        if grid_x < 6 && grid_z < 6 { room_grid[grid_x + grid_z * 6] } else { None }
                      };
-@@ -1509,3 +1510,3 @@ impl Dungeon {
-                         if let Some(room) = self.rooms.get(room_index) {
+@@ -1488,51 +1410,14 @@ impl Dungeon {
+ 
+-                // Rooms with no starred mobs at all (so `spawn_room_mobs` above never gave them
+-                // any to kill) leading to a Wither or Blood Door get their key granted immediately
+-                // instead of waiting on a kill event that will never happen - rooms that DO have
+-                // starred mobs are handled instead in `combat.rs::kill_mob` once the last one dies.
+-                // Inlined rather than calling `maybe_grant_door_key` (same logic, extracted for
+-                // the `combat.rs` call site) - `match &mut self.state` above is already holding
+-                // `self` mutably borrowed here, and a method call on `self` would conflict with
+-                // that, the same borrow-conflict class as the chest-particle code just below.
+-                // Keyed off `rooms_spawned_this_tick`, NOT `rooms_just_entered` - mobs may not
+-                // have actually spawned into a just-entered room yet (still queued behind the
+-                // cycle gate above), and `starred_mobs_remaining` would still misleadingly read 0
+-                // for a room that does have starred mobs coming, wrongly granting the key early.
+-                // Still explicitly skips any room that's only DORMANT-pre-spawned and hasn't
+-                // actually been entered yet (same reasoning as the map-redraw skip above) - a key
+-                // shouldn't drop into the world for a room a player hasn't walked into.
+-                for &room_index in &rooms_spawned_this_tick {
+-                    if !self.rooms.get(room_index).map(|r| r.entered).unwrap_or(false) {
+-                        continue;
+-                    }
+-                    for kind in [PickupKind::Wither, PickupKind::Blood] {
+-                        if let Some(room) = self.rooms.get(room_index) {
 -                            if room.starred_mobs_remaining == 0 {
-+                            if room.combat_complete() {
-                                 let wanted_door_type = kind.door_type().expect("Wither/Blood always have a door_type");
-@@ -1515,3 +1516,3 @@ impl Dungeon {
-                                         if let Some(door) = self.doors.get(neighbour.door_index) {
+-                                let wanted_door_type = kind.door_type().expect("Wither/Blood always have a door_type");
+-                                let mut matched_door: Option<(usize, usize, usize)> = None; // (door_index, segment_x, segment_z)
+-                                'find_door: for segment in &room.segments {
+-                                    for neighbour in segment.neighbours.iter().flatten() {
+-                                        if let Some(door) = self.doors.get(neighbour.door_index) {
 -                                            if door.door_type == wanted_door_type && !door.key_granted {
-+                                            if door.door_type == wanted_door_type && !door.opened && !door.key_granted {
-                                                 matched_door = Some((neighbour.door_index, segment.x, segment.z));
-@@ -1558,3 +1559,3 @@ impl Dungeon {
+-                                                matched_door = Some((neighbour.door_index, segment.x, segment.z));
+-                                                break 'find_door;
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-                                if let Some((door_index, segment_x, segment_z)) = matched_door {
+-                                    self.doors[door_index].key_granted = true;
+-                                    // Center of the matched 32x32 room segment, not the door's own
+-                                    // coordinates - spawning at the door's position lands the key
+-                                    // literally inside the door frame (confirmed by testing).
+-                                    let spawn_pos = DVec3::new(
+-                                        DUNGEON_ORIGIN.0 as f64 + segment_x as f64 * 32.0 + 16.0,
+-                                        70.0,
+-                                        DUNGEON_ORIGIN.1 as f64 + segment_z as f64 * 32.0 + 16.0,
+-                                    );
+-                                    spawn_pickup(&mut server.world, spawn_pos, kind);
+-                                    let tnt_pos = DVec3::new(spawn_pos.x + 1.0, spawn_pos.y, spawn_pos.z);
+-                                    spawn_pickup(&mut server.world, tnt_pos, PickupKind::Tnt);
+-                                }
+-                            }
++                // Entry can precede or follow mob initialization. The first event
++                // where both are complete handles rooms with no required kills.
++                for &index in rooms_just_entered.iter().chain(&rooms_spawned_this_tick) {
++                    if let Some(room) = self.rooms.get(index) {
++                        if self.keys.grant(room, &mut self.doors, &mut server.world) {
++                            let segment = &room.segments[0];
++                            let pos = DVec3::new(
++                                (DUNGEON_ORIGIN.0 + segment.x as i32 * 32 + 17) as f64,
++                                70.0,
++                                (DUNGEON_ORIGIN.1 + segment.z as i32 * 32 + 16) as f64,
++                            );
++                            spawn_pickup(&mut server.world, pos, PickupKind::Tnt);
+                         }
+@@ -1558,3 +1443,3 @@ impl Dungeon {
                              let grid_z = ((pos.z - DUNGEON_ORIGIN.1) / 32) as usize;
 -                            room_grid.get(grid_x + (grid_z * 6)).and_then(|e| *e) == Some(room_index)
 +                            grid_x < 6 && grid_z < 6 && room_grid[grid_x + grid_z * 6] == Some(room_index)
                          })
-@@ -1586,3 +1587,3 @@ impl Dungeon {
+@@ -1586,3 +1471,3 @@ impl Dungeon {
                  
 -                // Collect player data (without ticking crushers)
 +                // Collect player data for room secrets
                  let mut player_room_data: Vec<(u32, usize, crate::server::utils::aabb::AABB)> = Vec::new();
-@@ -1596,14 +1597,2 @@ impl Dungeon {
+@@ -1596,14 +1481,2 @@ impl Dungeon {
                  
 -                // Tick crushers separately (they need mutable server access)
 -                for (player_id, room_index_opt) in &player_room_indices {
@@ -3955,7 +4210,7 @@ index 877a91d..3b938ab 100644
 +#[path = "practice_tests.rs"]
 +mod practice_tests;
 diff --git a/src/server/block/block_interact_action.rs b/src/server/block/block_interact_action.rs
-index 121bff4..0af3a9b 100644
+index 121bff4..accfcd3 100644
 --- a/src/server/block/block_interact_action.rs
 +++ b/src/server/block/block_interact_action.rs
 @@ -2,11 +2,7 @@ use crate::dungeon::dungeon_state::DungeonState;
@@ -3976,7 +4231,31 @@ index 121bff4..0af3a9b 100644
 -#[derive(Debug)]
 +#[derive(Debug, Clone)]
  pub enum BlockInteractAction {
-@@ -199,16 +195,4 @@ impl BlockInteractAction {
+@@ -104,3 +100,5 @@ impl BlockInteractAction {
+             Self::WitherDoor { door_index: id } => {
+-                if !player.has_wither_key {
++                let dungeon = &player.server_mut().dungeon;
++                if dungeon.doors[*id].opened { return; }
++                if dungeon.keys.wither == 0 {
+                     // Reference-server-captured fail behavior (see secrets.rs's "door fail" log):
+@@ -134,3 +132,3 @@ impl BlockInteractAction {
+                 if let DungeonState::Started { .. } = dungeon.state {
+-                    player.has_wither_key = false;
++                    dungeon.keys.wither -= 1;
+                     let door = &dungeon.doors[*id];
+@@ -152,3 +150,5 @@ impl BlockInteractAction {
+             Self::BloodDoor { door_index: id } => {
+-                if !player.has_blood_key {
++                let dungeon = &player.server_mut().dungeon;
++                if dungeon.doors[*id].opened { return; }
++                if dungeon.keys.blood == 0 {
+                     // Same fail behavior as `WitherDoor` above - only to the clicking player.
+@@ -180,3 +180,3 @@ impl BlockInteractAction {
+                 if let DungeonState::Started { .. } = dungeon.state {
+-                    player.has_blood_key = false;
++                    dungeon.keys.blood -= 1;
+                     let door = &dungeon.doors[*id];
+@@ -199,16 +199,4 @@ impl BlockInteractAction {
                  // Check if this chest is locked
 -                let is_locked = {
 -                    let dungeon = &player.server_mut().dungeon;
@@ -3995,7 +4274,7 @@ index 121bff4..0af3a9b 100644
 +                if player.server_mut().dungeon.locked_chests.get(block_pos).is_some_and(|lock| lock.locked) {
 +                    player.send_message("§cChest locked.");
                      return;
-@@ -590,19 +574,12 @@ impl BlockInteractAction {
+@@ -590,19 +578,12 @@ impl BlockInteractAction {
              Self::Lever => {
 -                // Check if this lever unlocks any chests and unlock them
 -                {
@@ -4023,7 +4302,7 @@ index 121bff4..0af3a9b 100644
 +                if unlocked { player.send_message("§aChest unlocked!"); }
 +
                  let world = &mut player.server_mut().world;
-@@ -693,2 +670,9 @@ impl BlockInteractAction {
+@@ -693,2 +674,9 @@ impl BlockInteractAction {
                  } else {
 +                    if let Blocks::Lever { orientation, powered } = world.get_block_at(block_pos.x,block_pos.y,block_pos.z) {
 +                        let flipped = Blocks::Lever { orientation, powered: !powered };
@@ -4033,7 +4312,7 @@ index 121bff4..0af3a9b 100644
 +                        });
 +                    }
                      // Try to activate lever with falling blocks system
-@@ -823,4 +807,7 @@ impl BlockInteractAction {
+@@ -823,4 +811,7 @@ impl BlockInteractAction {
                          
 -                        // Send already used message
 -                        player.send_message("§cThis lever has already been used.");
@@ -4044,7 +4323,7 @@ index 121bff4..0af3a9b 100644
 +                        }
                      }
 diff --git a/src/server/entity/dungeon_mobs/ai/combat.rs b/src/server/entity/dungeon_mobs/ai/combat.rs
-index d526f74..ef171b1 100644
+index d526f74..232b049 100644
 --- a/src/server/entity/dungeon_mobs/ai/combat.rs
 +++ b/src/server/entity/dungeon_mobs/ai/combat.rs
 @@ -183,2 +183,3 @@ fn strip_next_king_midas_armor_piece(world: &mut World, entity_id: EntityId, hit
@@ -4062,11 +4341,20 @@ index d526f74..ef171b1 100644
 +            }
 +        }
      }
-@@ -225,3 +232,3 @@ pub fn kill_mob(world: &mut World, entity_id: EntityId) {
+@@ -225,11 +232,5 @@ pub fn kill_mob(world: &mut World, entity_id: EntityId) {
              room.starred_mobs_remaining = room.starred_mobs_remaining.saturating_sub(1);
 -            if room.starred_mobs_remaining == 0 {
 +            if room.combat_complete() {
                  dungeon.update_map_for_room(room_index);
+-                let granted_wither = dungeon.maybe_grant_door_key(room_index, Some(pos), crate::dungeon::room::secrets::PickupKind::Wither);
+-                let granted_blood = dungeon.maybe_grant_door_key(room_index, Some(pos), crate::dungeon::room::secrets::PickupKind::Blood);
+-                // Unconditional (not gated on a Wither/Blood door existing) - see its own doc
+-                // comment. `granted_wither || granted_blood` tells it whether a key room's own
+-                // companion TNT already dropped here, so it doesn't also drop a redundant
+-                // second one.
+-                dungeon.grant_room_clear_rewards(room_index, pos, granted_wither || granted_blood);
++                dungeon.grant_room_clear_rewards(room_index, pos);
+             }
 diff --git a/src/server/player/scoreboard.rs b/src/server/player/scoreboard.rs
 index bb04ccd..9ef72e1 100644
 --- a/src/server/player/scoreboard.rs
@@ -5647,7 +5935,7 @@ index 7d010af..bee5745 100644
 -    // `/practice`-teleported rooms, Blaze most of all).
      player.server_teleport(pos, yaw, pitch, 0);
 diff --git a/src/main.rs b/src/main.rs
-index d9c9921..cf0b2ce 100644
+index d9c9921..c3e1edf 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -7,3 +7,3 @@ mod utils;
@@ -5697,7 +5985,8 @@ index d9c9921..cf0b2ce 100644
  use chrono::Local;
 -use chrono::format::Pad::Zero;
  use include_dir::include_dir;
-@@ -69,9 +59,2 @@
+@@ -68,10 +58,3 @@ const MORT_SKIN_VALUE: &str = "ewogICJ0aW1lc3RhbXAiIDogMTYxODc4MTA4Mzk0NywKICAic
+ const MORT_SKIN_SIGNATURE: &str = "aNIhT2Tj20v1lONBOK3fIwBqJwWnjErq20h663Gb+PVmR9Iweh1h2ZEJ2pwDDnM4Af1XFDA5hS1Z9yOc8EdVTKyyi1yj9EIvMwQz/Q4N2sBsjWGZtCe8/Zy+X82iv0APB4cumE2gkgDbPjxCFNbpVKmV3U1WzwY/GKOMHofhWS1ULedQ1TszuMmDuHPLEzWaXigZ+xt5zChXvE8QoLTfBvgb8wtqVpyxAKf/o8xQduKiNE7t+de1CwOhLqbVTGh7DU0vLC5stDuqN+nC9dS7c2CG0ori6gFoGMvP4oIss6zm1nb0laMrZidJTgmuXk2Pv4NGDBXdYcAzhfWcSWGsBVMWrJfccgFheG+YcGYaYj6V2nBp0YTqqhN4wDt3ltyTNEMOr/JKyBTLzq/F7IL6rrdyMw+MbAgCa1FhfXxtzdQE2KsL55pbr2DZ8J4DYf+/OC1pWCJ4vvA/A1qGHyi3Zwtj9lCl1Jq5Qm2P9BgWxpk0ikJefRPMg4qWOEcYnjqwXuEp+IgTJi1xr+j/+g28aS1TsF8ijaJjSbEN4urrf3RYL+PZBcggzX9VaPB0NPdioOXznIotY+S6ZW7FnSh6UnrGAKadQBVLey5zmVWMfXlBUq9JMh0csuNd4dDQCLNK8oGORhMgksOMHhVaBie4otUgJ7ThR/WPjOAKiG2TNU0=";
 -/// Fixed, deterministic UUID reused for the Mort NPC across every dungeon (both at boot and
 -/// every `dungeon_switch::switch_dungeon` rebuild). Because it never changes, a client that
 -/// already has a tab-list entry/hidden-nameplate team for this UUID from a *previous* Mort
@@ -6089,7 +6378,18 @@ index d9c9921..cf0b2ce 100644
 +                    position: 1, // clear sidebar
 +                    score_name: "".into(),
                  });
-@@ -1331,5 +1184,3 @@ async fn main() -> Result<()> {
+@@ -1260,3 +1113,4 @@ async fn main() -> Result<()> {
+                         };
+-                        // TODO: display correct keys
++                        let wither = server.dungeon.keys.wither;
++                        let blood = if server.dungeon.keys.blood > 0 { "§a✔" } else { "§c✖" };
+                         //
+@@ -1277,3 +1131,3 @@ async fn main() -> Result<()> {
+                         sidebar_lines.push(formatdoc! {r#"
+-                            Keys: §c■ §c✖ §8■ §a0x
++                            Keys: §c■ {blood} §8■ §a{wither}x
+                             Time Elapsed: §a{time}
+@@ -1331,5 +1185,3 @@ async fn main() -> Result<()> {
          }
 -        for chunk in &mut server.world.chunk_grid.chunks {
 -            chunk.packet_buffer = PacketBuffer::new();
@@ -6274,22 +6574,23 @@ index 067e623..55e6326 100644
 +    }
 +}
 diff --git a/src/server/dungeon_switch.rs b/src/server/dungeon_switch.rs
+index d5a57b1..6fe9d16 100644
 --- a/src/server/dungeon_switch.rs
 +++ b/src/server/dungeon_switch.rs
-@@ -17,3 +17,3 @@
+@@ -17,3 +17,3 @@ use crate::dungeon::dungeon::{Dungeon, DUNGEON_ORIGIN};
  use crate::net::packets::packet_buffer::PacketBuffer;
 -use crate::net::protocol::play::clientbound::{CloseWindow, DestroyEntites, Maps, PlayerListItem, Teams};
 +use crate::net::protocol::play::clientbound::{CloseWindow, DestroyEntites, Maps, PlayerListItem};
  use crate::net::var_int::VarInt;
-@@ -25,3 +25,2 @@
+@@ -25,3 +25,2 @@ use crate::server::player::dungeon_stats::DungeonPlayerStats;
  use crate::server::player::player::{GameProfile, Player};
 -use crate::server::player::scoreboard::REMOVE_TEAM;
  use crate::server::redstone::RedstoneSystem;
-@@ -29,3 +28,2 @@
+@@ -29,3 +28,2 @@ use crate::server::server::Server;
  use crate::server::utils::player_list::player_profile::{GameType, PlayerData};
 -use crate::server::utils::sized_string::SizedString;
  use crate::server::world::{write_entity_spawn, World};
-@@ -35,12 +33,3 @@
+@@ -35,12 +33,3 @@ use std::collections::HashMap;
  
 -/// Removes the client's tab-list entry and hidden-nameplate ("npc_hide") team for the
 -/// *previous* Mort before the new one spawns.
@@ -6303,7 +6604,7 @@ diff --git a/src/server/dungeon_switch.rs b/src/server/dungeon_switch.rs
 -/// spawns included), not just Mort himself.
 +/// Only the tab entry is dungeon-specific. Keep the connection-wide hidden team.
  fn remove_stale_mort_client_state(player: &mut Player) {
-@@ -62,13 +51,3 @@
+@@ -62,13 +51,3 @@ fn remove_stale_mort_client_state(player: &mut Player) {
      });
 -    player.write_packet(&Teams {
 -        name: SizedString::truncated("npc_hide"),
@@ -6318,7 +6619,7 @@ diff --git a/src/server/dungeon_switch.rs b/src/server/dungeon_switch.rs
 -    });
 +
  }
-@@ -97,2 +76,21 @@
+@@ -97,2 +76,21 @@ pub(crate) fn full_dungeon_chunk_bounds() -> (i32, i32, i32, i32) {
  
 +// A full terrain replacement can leave stale chest and skull renderers in air.
 +// Explicitly remove the old blocks before the replacement chunk and its secrets arrive.
@@ -6340,7 +6641,7 @@ diff --git a/src/server/dungeon_switch.rs b/src/server/dungeon_switch.rs
 +}
 +
  /// Wipes every chunk in the given (inclusive) chunk range back to a truly empty chunk - not a
-@@ -104,2 +102,9 @@
+@@ -104,2 +102,9 @@ pub(crate) fn wipe_chunk_range(world: &mut World, min_x: i32, max_x: i32, min_z:
              if let Some(chunk) = world.chunk_grid.get_chunk_mut(chunk_x, chunk_z) {
 +                for block_pos in old_room_blocks(chunk, chunk_x, chunk_z) {
 +                    for player in world.players.values_mut() {
@@ -6350,7 +6651,7 @@ diff --git a/src/server/dungeon_switch.rs b/src/server/dungeon_switch.rs
 +                    }
 +                }
                  *chunk = Chunk::new();
-@@ -126,9 +131,5 @@
+@@ -126,9 +131,5 @@ pub(crate) fn discard_chunk_packet_noise(world: &mut World, min_x: i32, max_x: i
  ///
 -/// Deliberately NOT `server::sync_player_view` (which windows around the player's *current*
 -/// position via view distance): the region `switch_dungeon` just wiped and rebuilt can be wider
@@ -6362,11 +6663,16 @@ diff --git a/src/server/dungeon_switch.rs b/src/server/dungeon_switch.rs
 +    // A replacement snapshot supersedes queued terrain from the previous layout.
 +    player.pending_chunk_sync.clear();
      for chunk_x in min_x..=max_x {
-@@ -175,2 +176,3 @@
+@@ -175,2 +176,3 @@ pub fn switch_dungeon(server: &mut Server) -> anyhow::Result<()> {
      server.tasks.clear();
 +    server.world.mined_blocks.clear();
  
-@@ -295 +297,14 @@
+@@ -267,4 +269,2 @@ pub fn switch_dungeon(server: &mut Server) -> anyhow::Result<()> {
+         player.has_redstone_key = false;
+-        player.has_wither_key = false;
+-        player.has_blood_key = false;
+         player.dungeon_entry_tick = None;
+@@ -295 +295,14 @@ pub fn switch_dungeon(server: &mut Server) -> anyhow::Result<()> {
  }
 +
 +#[test]
@@ -6382,7 +6688,7 @@ diff --git a/src/server/dungeon_switch.rs b/src/server/dungeon_switch.rs
 +    assert!(old_room_blocks(&Chunk::new(), -4, -7).is_empty());
 +}
 diff --git a/src/server/player/player.rs b/src/server/player/player.rs
-index 8eec5e5..56f45a0 100644
+index 8eec5e5..28e9288 100644
 --- a/src/server/player/player.rs
 +++ b/src/server/player/player.rs
 @@ -17,13 +17,8 @@ use crate::server::world::World;
@@ -6428,12 +6734,21 @@ index 8eec5e5..56f45a0 100644
 -    pub in_lava: bool,
 +    pub chest_boost_tick: u64,
      pub lava_bounce_last_tick: u64,
-@@ -134,3 +122,3 @@ pub struct Player {
+@@ -124,8 +112,2 @@ pub struct Player {
+ 
+-    // Wither key tracking (stored on player but not in inventory) - consumed on opening a Wither Door
+-    pub has_wither_key: bool,
+-
+-    // Blood key tracking (stored on player but not in inventory) - consumed on opening a Blood Door
+-    pub has_blood_key: bool,
+-
+     // Track when player first entered the dungeon (for simplified scoreboard)
+@@ -134,3 +116,3 @@ pub struct Player {
      /// Whether the "Undersized party!" head in the CNC menu has already been clicked this menu
 -    /// session - it's single-use per opening, reset to `false` each time `/cnc` (re)opens the
 +    /// session - it's single-use per opening, reset to `false` each time `/newrun` (re)opens the
      /// menu (see `Cnc::run`), not per-player-lifetime.
-@@ -143,12 +131,5 @@ pub struct Player {
+@@ -143,12 +125,5 @@ pub struct Player {
  
 -    /// Chunk coordinates still owed to this player from their last `sync_player_view` call
 -    /// (initial join, or a full dungeon resync), nearest-first, drained a handful per tick by
@@ -6449,12 +6764,12 @@ index 8eec5e5..56f45a0 100644
 +    pub(crate) p3_preview: std::collections::HashSet<(i32, i32, i32)>,
 +    /// Remaining nonempty terrain from the initial join, nearest first.
      pub pending_chunk_sync: Vec<(i32, i32)>,
-@@ -274,2 +255,4 @@ impl Player {
+@@ -274,2 +249,4 @@ impl Player {
              network_tx: server.network_tx.clone(),
 +            ping_ms: crate::server::commands::Ping::load(&profile.username),
 +            pickaxe_mode: crate::server::commands::PickaxeMode::load(&profile.username),
              profile,
-@@ -282,11 +265,2 @@ impl Player {
+@@ -282,11 +259,2 @@ impl Player {
              pitch,
 -            // Must match `position`/`yaw`/`pitch` above, not a hardcoded zero: main.rs's
 -            // per-tick view-diff compares `position` against `last_position` to compute which
@@ -6466,31 +6781,36 @@ index 8eec5e5..56f45a0 100644
 -            // CREATE_TEAM + SpawnPlayer sequence to the same client, which is what was causing
 -            // broken rendering/interaction (not just occasional invisibility).
              last_position: position,
-@@ -305,2 +279,4 @@ impl Player {
+@@ -305,2 +273,4 @@ impl Player {
              current_ui: UI::None,
 +            boss_flight: false,
 +            p3: None,
              current_terminal: None,
-@@ -320,3 +296,3 @@ impl Player {
+@@ -320,3 +290,3 @@ impl Player {
              // Lava bounce tracking
 -            in_lava: false,
 +            chest_boost_tick: 0,
              lava_bounce_last_tick: 0,
-@@ -339,2 +315,4 @@ impl Player {
+@@ -330,4 +300,2 @@ impl Player {
+             has_redstone_key: false,
+-            has_wither_key: false,
+-            has_blood_key: false,
+             
+@@ -339,2 +307,4 @@ impl Player {
  
 +            last_mort_tick: None,
 +            p3_preview: Default::default(),
              pending_chunk_sync: Vec::new(),
-@@ -384,3 +362,2 @@ impl Player {
+@@ -384,3 +354,2 @@ impl Player {
  
 -        // self.last_position = self.position;
          self.position = DVec3::new(x, y, z);
-@@ -390,4 +367,2 @@ impl Player {
+@@ -390,4 +359,2 @@ impl Player {
  
 -        // Check for lava bounce
 -        // self.check_lava_bounce();
      }
-@@ -402,26 +377,3 @@ impl Player {
+@@ -402,26 +369,3 @@ impl Player {
      ///
 -    /// Deliberately does *not* touch `last_position` here. `main.rs`'s per-tick loop computes
 -    /// which chunks are newly in view by diffing `position` against `last_position` (see
@@ -6518,7 +6838,7 @@ index 8eec5e5..56f45a0 100644
 -    /// packed into one tick.
 +    /// Keep last_position until tick end to prioritize queued terrain after a warp.
      pub fn server_teleport(&mut self, pos: DVec3, yaw: f32, pitch: f32, flags: u8) {
-@@ -511,51 +463,2 @@ impl Player {
+@@ -511,51 +455,2 @@ impl Player {
  
 -    // /// Check for lava bounce when player enters lava
 -    // fn check_lava_bounce(&mut self) {
@@ -6570,7 +6890,7 @@ index 8eec5e5..56f45a0 100644
 -    // }
 -    
      pub fn collision_aabb(&self) -> AABB {
-@@ -747,13 +650,8 @@ impl Player {
+@@ -747,13 +642,8 @@ impl Player {
      pub fn open_ui(&mut self, ui: UI) {
 +        let returned = self.current_ui == UI::Inventory && ui != UI::Inventory
 +            && self.inventory.return_cursor();
@@ -7506,3 +7826,162 @@ index 0000000..627f1d3
 +        assert_eq!(Ping::parse(invalid), None);
 +    }
 +}
+diff --git a/src/dungeon/keys.rs b/src/dungeon/keys.rs
+new file mode 100644
+index 0000000..28c5296
+--- /dev/null
++++ b/src/dungeon/keys.rs
+@@ -0,0 +1,145 @@
++//! Earn keys on room completion. The balance belongs to the run so it
++//! survives reconnects and each door consumes one key for the whole party.
++use crate::dungeon::{
++    door::{Door, DoorType},
++    room::room::Room,
++};
++use crate::net::protocol::play::clientbound::SoundEffect;
++use crate::server::world::World;
++
++const WITHER_TIP: &str = "\u{a7}r\u{a7}e\u{a7}lRIGHT CLICK \u{a7}r\u{a7}7on \u{a7}r\u{a7}7a \u{a7}8Wither Door\u{a7}r\u{a7}7 to open it. This key can only be used to open \u{a7}r\u{a7}a1\u{a7}r\u{a7}7 door!\u{a7}r";
++
++const BLOOD_TIP: &str = "\u{a7}r\u{a7}e\u{a7}lRIGHT CLICK \u{a7}r\u{a7}7on \u{a7}r\u{a7}7the \u{a7}cBLOOD DOOR\u{a7}r\u{a7}7 to open it. This key can only be used to open \u{a7}r\u{a7}a1\u{a7}r\u{a7}7 door!\u{a7}r";
++
++#[derive(Default)]
++pub struct DoorKeys {
++    pub wither: usize,
++    pub blood: usize,
++}
++
++impl DoorKeys {
++    pub fn grant(&mut self, room: &Room, doors: &mut [Door], world: &mut World) -> bool {
++        if !room.entered || !room.is_cleared() {
++            return false;
++        }
++        let mut granted = false;
++        for neighbour in room
++            .segments
++            .iter()
++            .flat_map(|s| s.neighbours.iter().flatten())
++        {
++            let Some(door) = doors.get_mut(neighbour.door_index) else {
++                continue;
++            };
++            if door.opened || door.key_granted {
++                continue;
++            }
++            // Keep each formatted instruction in one packet for dungeon mods.
++            let (balance, name, instruction) = match door.door_type {
++                DoorType::WITHER => (&mut self.wither, "§8Wither Key", WITHER_TIP),
++                DoorType::BLOOD => (&mut self.blood, "§cBlood Key", BLOOD_TIP),
++                _ => continue,
++            };
++            *balance += 1;
++            door.key_granted = true;
++            granted = true;
++            for player in world.players.values_mut() {
++                player.write_packet(&SoundEffect {
++                    sound: "random.pop",
++                    pos_x: player.position.x,
++                    pos_y: player.position.y,
++                    pos_z: player.position.z,
++                    volume: 1.0,
++                    pitch: 1.0,
++                });
++                player.send_message(&format!(
++                    "§a{} §ehas obtained {name}§e!",
++                    player.profile.username
++                ));
++                player.send_message(instruction);
++            }
++        }
++        granted
++    }
++}
++
++#[test]
++fn cleared_rooms_credit_each_key_once_and_doors_consume_it_immediately() {
++    use crate::dungeon::{
++        dungeon::Dungeon,
++        dungeon_state::DungeonState,
++        room::{room::RoomSegment, room_data::RoomData},
++    };
++    use crate::server::{
++        block::{
++            block_interact_action::BlockInteractAction, block_parameter::Axis,
++            block_position::BlockPos,
++        },
++        player::player::{GameProfile, Player},
++        server::Server,
++        utils::dvec3::DVec3,
++    };
++    for (kind, action) in [
++        (
++            DoorType::WITHER,
++            BlockInteractAction::WitherDoor { door_index: 0 },
++        ),
++        (
++            DoorType::BLOOD,
++            BlockInteractAction::BloodDoor { door_index: 0 },
++        ),
++    ] {
++        let room = |x| {
++            Room::new(
++                vec![RoomSegment {
++                    x,
++                    z: 0,
++                    neighbours: [None; 4],
++                }],
++                &[],
++                RoomData::dummy(),
++            )
++        };
++        let door = Door {
++            x: -169,
++            z: -185,
++            direction: Axis::X,
++            door_type: kind,
++            key_granted: false,
++            opened: false,
++        };
++        let dungeon = Dungeon::from_layout(vec![door], vec![room(0), room(1)]).unwrap();
++        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
++        let mut s =
++            Server::initialize_with_dungeon(tx, dungeon, Default::default(), Default::default());
++        s.world.server = &mut s;
++        s.dungeon.server = &mut s;
++        s.dungeon.state = DungeonState::Started { current_ticks: 100 };
++        let profile = GameProfile {
++            uuid: uuid::Uuid::nil(),
++            username: "KeyTest".into(),
++            properties: Default::default(),
++        };
++        let player = Player::new(&mut s, 1, profile, DVec3::ZERO, 0., 0.);
++        s.world.players.insert(1, player);
++        s.dungeon.rooms[0].entered = true;
++        s.dungeon.update_map_for_room(0);
++        assert!(!s.dungeon.doors[0].key_granted);
++        s.dungeon.rooms[0].entered = false;
++        s.dungeon.rooms[0].mobs_spawned = true;
++        s.dungeon.update_map_for_room(0);
++        assert!(!s.dungeon.doors[0].key_granted);
++        s.dungeon.rooms[0].entered = true;
++        s.dungeon.update_map_for_room(0);
++        s.dungeon.update_map_for_room(0);
++        assert_eq!(s.dungeon.keys.wither + s.dungeon.keys.blood, 1);
++        assert!(s.world.entities.is_empty());
++        let mut player = s.world.players.remove(&1).unwrap();
++        let pos = BlockPos::new(-169, 70, -185);
++        action.interact(&mut player, &pos);
++        assert!(s.dungeon.doors[0].opened);
++        action.interact(&mut player, &pos);
++        s.dungeon.update_map_for_room(0);
++        assert_eq!(s.dungeon.keys.wither + s.dungeon.keys.blood, 0);
++    }
++}
+diff --git a/src/dungeon/mod.rs b/src/dungeon/mod.rs
+index 8c1f9c7..f4ab73d 100644
+--- a/src/dungeon/mod.rs
++++ b/src/dungeon/mod.rs
+@@ -3,2 +3,3 @@ pub mod blessings;
+ pub mod door;
++pub mod keys;
+ pub mod crushers;
