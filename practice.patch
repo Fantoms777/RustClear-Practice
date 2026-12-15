@@ -2860,10 +2860,10 @@ index 3faaebd..5866205 100644
      pub fn new_packet(&self) -> PlayerListItem {
 diff --git a/src/server/commands/impl/help.rs b/src/server/commands/impl/help.rs
 new file mode 100644
-index 0000000..e56ff6d
+index 0000000..eeb4810
 --- /dev/null
 +++ b/src/server/commands/impl/help.rs
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,59 @@
 +use crate::server::commands::{argument::Argument, command::CommandMetadata, outcome::Outcome};
 +use crate::server::player::player::Player;
 +use crate::server::world::World;
@@ -2911,6 +2911,7 @@ index 0000000..e56ff6d
 +        for line in page {
 +            player.send_message(line);
 +        }
++        player.send_message("§b/ping [ms] §7Show or set added latency (0–2000 ms, 0 turns it off)");
 +        player.send_message("§b/pickaxe [old|new] §7Check or change mining mode");
 +        player.send_message("§b/resetinv §7Restore all items and reset the saved layout");
 +        player.send_message("§b/restart §7Fresh session (rejoin)  §b/stop §7Shut down server");
@@ -2923,23 +2924,24 @@ index 0000000..e56ff6d
 +    }
 +}
 diff --git a/src/server/commands/impl/mod.rs b/src/server/commands/impl/mod.rs
-index 50d7bdf..26a3d75 100644
+index 50d7bdf..d8a5a52 100644
 --- a/src/server/commands/impl/mod.rs
 +++ b/src/server/commands/impl/mod.rs
-@@ -1,3 +1,5 @@
+@@ -1,3 +1,6 @@
++pub mod ping;
 +pub mod session;
 +pub mod fly;
 +pub mod help;
  pub mod cnc;
 -pub mod depth_strider;
  pub mod dscore;
-@@ -5,4 +7,3 @@ pub mod locraw;
+@@ -5,4 +8,3 @@ pub mod locraw;
  pub mod mort;
 -pub mod p3;
 -pub mod p3s;
 +pub mod pickaxe;
  pub mod practice;
-@@ -10 +11,3 @@ pub mod restart_room;
+@@ -10 +12,3 @@ pub mod restart_room;
  pub(crate) mod term;
 +
 +pub mod resetinv;
@@ -3106,29 +3108,31 @@ index 0000000..2fd6ba9
 +    }
 +}
 diff --git a/src/server/commands/mod.rs b/src/server/commands/mod.rs
-index ce2c472..a0ad45f 100644
+index ce2c472..f711f4f 100644
 --- a/src/server/commands/mod.rs
 +++ b/src/server/commands/mod.rs
-@@ -1 +1,5 @@
+@@ -1 +1,6 @@
 +use r#impl::session::{Restart, Stop};
 +use r#impl::fly::Fly;
++pub(crate) use r#impl::ping::Ping;
 +use r#impl::help::Help;
 +use r#impl::resetinv::ResetInv;
  use crate::server::commands::argument::Argument;
-@@ -4,3 +8,2 @@ use crate::server::commands::outcome::Outcome;
+@@ -4,3 +9,2 @@ use crate::server::commands::outcome::Outcome;
  use crate::server::commands::r#impl::cnc::Cnc;
 -use crate::server::commands::r#impl::depth_strider::DepthStrider;
  use crate::server::commands::r#impl::dscore::DScore;
-@@ -8,4 +11,4 @@ use crate::server::commands::r#impl::locraw::Locraw;
+@@ -8,4 +12,4 @@ use crate::server::commands::r#impl::locraw::Locraw;
  use crate::server::commands::r#impl::mort::Mort;
 -// use crate::server::commands::r#impl::p3::P3;
 -// use crate::server::commands::r#impl::p3s::P3S;
 +use r#impl::pickaxe::Pickaxe;
 +pub use r#impl::pickaxe::PickaxeMode;
  use crate::server::commands::r#impl::practice::Practice;
-@@ -25,6 +28,11 @@ mod outcome;
+@@ -25,6 +29,12 @@ mod outcome;
  crate::command_registry! {
 +    Help,
++    Ping,
 +    Restart,
 +    Stop,
 +    Fly,
@@ -3139,13 +3143,13 @@ index ce2c472..a0ad45f 100644
      Term,
 -    DepthStrider,
      DScore,
-@@ -43,2 +51,10 @@ impl Command {
+@@ -43,2 +53,10 @@ impl Command {
  
 +        if matches!(parts[0], "p3" | "boss") {
 +            crate::dungeon::p3::drill::command(player,parts[0],parts.get(1).copied().unwrap_or(""));
 +            return Ok(());
 +        }
-+        if player.p3.is_some() && !matches!(parts[0], "help" | "locraw" | "pickaxe" | "resetinv" | "fly" | "restart" | "stop" | "term") {
++        if player.p3.is_some() && !matches!(parts[0], "help" | "ping" | "locraw" | "pickaxe" | "resetinv" | "fly" | "restart" | "stop" | "term") {
 +            player.send_message("§eP3 practice mode. Use /p3 help.");
 +            return Ok(());
 +        }
@@ -6378,7 +6382,7 @@ diff --git a/src/server/dungeon_switch.rs b/src/server/dungeon_switch.rs
 +    assert!(old_room_blocks(&Chunk::new(), -4, -7).is_empty());
 +}
 diff --git a/src/server/player/player.rs b/src/server/player/player.rs
-index 8eec5e5..2e06ad9 100644
+index 8eec5e5..56f45a0 100644
 --- a/src/server/player/player.rs
 +++ b/src/server/player/player.rs
 @@ -17,13 +17,8 @@ use crate::server::world::World;
@@ -6396,14 +6400,15 @@ index 8eec5e5..2e06ad9 100644
  
 -// add uuid
  #[derive(Debug, Clone)]
-@@ -71,3 +66,5 @@ pub struct Player {
+@@ -71,3 +66,6 @@ pub struct Player {
      pub current_ui: UI,
 -    // pub current_ui: UI,
++    pub ping_ms: u16,
 +    pub pickaxe_mode: crate::server::commands::PickaxeMode,
 +    pub(crate) boss_flight: bool,
 +    pub p3: Option<crate::dungeon::p3::drill::Run>,
      pub current_terminal: Option<Terminal>,
-@@ -97,13 +94,3 @@ pub struct Player {
+@@ -97,13 +95,3 @@ pub struct Player {
  
 -    /// World tick of the last `PlayerBlockPlacement` packet that fired a right-click ability
 -    /// (Etherwarp/Instant Transmission, Ender Pearl, Wither Impact, ...) while a block was within
@@ -6418,17 +6423,17 @@ index 8eec5e5..2e06ad9 100644
 -    /// two-packets-per-click quirk for `UseEntity`), just for this different packet type.
 +    /// Deduplicate the targeted placement and air-use packets sent by one click.
      pub last_block_ability_tick: u64,
-@@ -111,3 +98,3 @@ pub struct Player {
+@@ -111,3 +99,3 @@ pub struct Player {
      // Lava bounce tracking
 -    pub in_lava: bool,
 +    pub chest_boost_tick: u64,
      pub lava_bounce_last_tick: u64,
-@@ -134,3 +121,3 @@ pub struct Player {
+@@ -134,3 +122,3 @@ pub struct Player {
      /// Whether the "Undersized party!" head in the CNC menu has already been clicked this menu
 -    /// session - it's single-use per opening, reset to `false` each time `/cnc` (re)opens the
 +    /// session - it's single-use per opening, reset to `false` each time `/newrun` (re)opens the
      /// menu (see `Cnc::run`), not per-player-lifetime.
-@@ -143,12 +130,5 @@ pub struct Player {
+@@ -143,12 +131,5 @@ pub struct Player {
  
 -    /// Chunk coordinates still owed to this player from their last `sync_player_view` call
 -    /// (initial join, or a full dungeon resync), nearest-first, drained a handful per tick by
@@ -6444,11 +6449,12 @@ index 8eec5e5..2e06ad9 100644
 +    pub(crate) p3_preview: std::collections::HashSet<(i32, i32, i32)>,
 +    /// Remaining nonempty terrain from the initial join, nearest first.
      pub pending_chunk_sync: Vec<(i32, i32)>,
-@@ -274,2 +254,3 @@ impl Player {
+@@ -274,2 +255,4 @@ impl Player {
              network_tx: server.network_tx.clone(),
++            ping_ms: crate::server::commands::Ping::load(&profile.username),
 +            pickaxe_mode: crate::server::commands::PickaxeMode::load(&profile.username),
              profile,
-@@ -282,11 +263,2 @@ impl Player {
+@@ -282,11 +265,2 @@ impl Player {
              pitch,
 -            // Must match `position`/`yaw`/`pitch` above, not a hardcoded zero: main.rs's
 -            // per-tick view-diff compares `position` against `last_position` to compute which
@@ -6460,31 +6466,31 @@ index 8eec5e5..2e06ad9 100644
 -            // CREATE_TEAM + SpawnPlayer sequence to the same client, which is what was causing
 -            // broken rendering/interaction (not just occasional invisibility).
              last_position: position,
-@@ -305,2 +277,4 @@ impl Player {
+@@ -305,2 +279,4 @@ impl Player {
              current_ui: UI::None,
 +            boss_flight: false,
 +            p3: None,
              current_terminal: None,
-@@ -320,3 +294,3 @@ impl Player {
+@@ -320,3 +296,3 @@ impl Player {
              // Lava bounce tracking
 -            in_lava: false,
 +            chest_boost_tick: 0,
              lava_bounce_last_tick: 0,
-@@ -339,2 +313,4 @@ impl Player {
+@@ -339,2 +315,4 @@ impl Player {
  
 +            last_mort_tick: None,
 +            p3_preview: Default::default(),
              pending_chunk_sync: Vec::new(),
-@@ -384,3 +360,2 @@ impl Player {
+@@ -384,3 +362,2 @@ impl Player {
  
 -        // self.last_position = self.position;
          self.position = DVec3::new(x, y, z);
-@@ -390,4 +365,2 @@ impl Player {
+@@ -390,4 +367,2 @@ impl Player {
  
 -        // Check for lava bounce
 -        // self.check_lava_bounce();
      }
-@@ -402,26 +375,3 @@ impl Player {
+@@ -402,26 +377,3 @@ impl Player {
      ///
 -    /// Deliberately does *not* touch `last_position` here. `main.rs`'s per-tick loop computes
 -    /// which chunks are newly in view by diffing `position` against `last_position` (see
@@ -6512,7 +6518,7 @@ index 8eec5e5..2e06ad9 100644
 -    /// packed into one tick.
 +    /// Keep last_position until tick end to prioritize queued terrain after a warp.
      pub fn server_teleport(&mut self, pos: DVec3, yaw: f32, pitch: f32, flags: u8) {
-@@ -511,51 +461,2 @@ impl Player {
+@@ -511,51 +463,2 @@ impl Player {
  
 -    // /// Check for lava bounce when player enters lava
 -    // fn check_lava_bounce(&mut self) {
@@ -6564,7 +6570,7 @@ index 8eec5e5..2e06ad9 100644
 -    // }
 -    
      pub fn collision_aabb(&self) -> AABB {
-@@ -747,13 +648,8 @@ impl Player {
+@@ -747,13 +650,8 @@ impl Player {
      pub fn open_ui(&mut self, ui: UI) {
 +        let returned = self.current_ui == UI::Inventory && ui != UI::Inventory
 +            && self.inventory.return_cursor();
@@ -6584,7 +6590,7 @@ index 8eec5e5..2e06ad9 100644
 +            self.sync_inventory();
          }
 diff --git a/src/server/server.rs b/src/server/server.rs
-index 535152d..3f301a1 100644
+index 535152d..db8c004 100644
 --- a/src/server/server.rs
 +++ b/src/server/server.rs
 @@ -5,3 +5,2 @@ use crate::net::internal_packets::{MainThreadMessage, NetworkThreadMessage};
@@ -6615,7 +6621,13 @@ index 535152d..3f301a1 100644
 -                    use crate::net::var_int::VarInt;
 +
                      
-@@ -173,6 +172,20 @@ impl Server {
+@@ -155,2 +154,5 @@ impl Server {
+ 
++                if player.ping_ms != 0 {
++                    crate::server::commands::Ping::apply(&player)?;
++                }
+                 player.write_packet(&JoinGame {
+@@ -173,6 +175,20 @@ impl Server {
  
 -                // Full chunk+entity resync around the player's current position - also reused
 -                // as-is by `dungeon_switch::switch_dungeon` to resync every connected player
@@ -6640,11 +6652,11 @@ index 535152d..3f301a1 100644
 +
 +                sync_player_view(&self.world, &mut player, self.p3_mode);
  
-@@ -196,2 +209,3 @@ impl Server {
+@@ -196,2 +212,3 @@ impl Server {
                  // (e.g. OdinClient's `LocationUtils`) depend on this line actually arriving.
 +                self.world.player_info.bind_local_skin(&player.profile);
                  player.write_packet(&self.world.player_info.new_packet());
-@@ -235,20 +249,3 @@ impl Server {
+@@ -235,20 +252,3 @@ impl Server {
  
 -                player.inventory.set_slot(ItemSlot::Filled(Item::AspectOfTheVoid, 1), 37);
 -                player.inventory.set_slot(ItemSlot::Filled(Item::DiamondPickaxe, 1), 38);
@@ -6666,17 +6678,17 @@ index 535152d..3f301a1 100644
 -
 +                player.inventory = Inventory::load(&player.profile.username);
                  player.sync_inventory();
-@@ -321,2 +318,3 @@ impl Server {
+@@ -321,2 +321,3 @@ impl Server {
  
 +                if self.p3_mode { crate::dungeon::p3::drill::join(&mut player); }
                  self.world.players.insert(client_id, player);
-@@ -331,5 +329,2 @@ impl Server {
+@@ -331,5 +332,2 @@ impl Server {
              },
 -            MainThreadMessage::Abort { reason } => {
 -                panic!("Network called for shutdown: {}", reason);
 -            },
          }
-@@ -339,81 +334,46 @@ impl Server {
+@@ -339,81 +337,46 @@ impl Server {
  
 -/// Chunk radius sent synchronously by `sync_player_view` - the rest of the view distance is
 -/// queued into `player.pending_chunk_sync` and trickled in a few at a time by
@@ -6792,14 +6804,14 @@ index 535152d..3f301a1 100644
 -/// `player` - a no-op once the queue is empty, i.e. every tick after the first second or so
 -/// following a join or dungeon resync.
  pub fn drain_pending_chunk_sync(player: &mut Player) {
-@@ -422,2 +382,6 @@ pub fn drain_pending_chunk_sync(player: &mut Player) {
+@@ -422,2 +385,6 @@ pub fn drain_pending_chunk_sync(player: &mut Player) {
      }
 +    // A warp during initial loading should not leave the destination at the back.
 +    if chunk_position(player.position) != chunk_position(player.last_position) {
 +        prioritize_terrain(player);
 +    }
      let take = player.pending_chunk_sync.len().min(PENDING_CHUNKS_PER_TICK);
-@@ -427,19 +391,3 @@ pub fn drain_pending_chunk_sync(player: &mut Player) {
+@@ -427,19 +394,3 @@ pub fn drain_pending_chunk_sync(player: &mut Player) {
  
 -/// Sends *every* chunk still queued in `player.pending_chunk_sync` right now, instead of
 -/// trickling `PENDING_CHUNKS_PER_TICK` per tick - use this immediately before teleporting a
@@ -6820,7 +6832,7 @@ index 535152d..3f301a1 100644
 -/// most likely to have some of their footprint still queued this soon after a join.
 +/// Single-room practice needs a complete snapshot before Odin scans the room.
  pub fn flush_all_pending_chunk_sync(player: &mut Player) {
-@@ -458,6 +406,3 @@ fn send_chunk_batch(player: &mut Player, batch: Vec<(i32, i32)>) {
+@@ -458,6 +409,3 @@ fn send_chunk_batch(player: &mut Player, batch: Vec<(i32, i32)>) {
  
 -        // A stale ID here (chunk-membership desync) should never crash this - collect only the
 -        // still-alive ones first, same as `main.rs`'s own `ChunkDiff::New` handling this replaces
@@ -6828,7 +6840,7 @@ index 535152d..3f301a1 100644
 -        // they don't linger forever (harmless if another player's batch already did it first).
 +        // Ignore stale entity IDs left by despawns.
          let valid_entity_ids: Vec<_> = chunk.entities.iter()
-@@ -481,2 +426,19 @@ fn send_chunk_batch(player: &mut Player, batch: Vec<(i32, i32)>) {
+@@ -481,2 +429,19 @@ fn send_chunk_batch(player: &mut Player, batch: Vec<(i32, i32)>) {
      }
 -}
 \ No newline at end of file
@@ -7006,10 +7018,18 @@ index 1f490c1..bf4e41b 100644
 \ No newline at end of file
 +}
 diff --git a/src/net/internal_packets.rs b/src/net/internal_packets.rs
-index 26925c9..cc07bb5 100644
+index 26925c9..44ac937 100644
 --- a/src/net/internal_packets.rs
 +++ b/src/net/internal_packets.rs
-@@ -45,6 +45,2 @@ pub enum MainThreadMessage {
+@@ -6,2 +6,3 @@ use crate::server::player::player::{ClientId, GameProfile};
+ pub enum NetworkThreadMessage {
++    SetPing { client_id: ClientId, ms: u16 },
+     SendPackets {
+@@ -26,2 +27,3 @@ pub enum NetworkThreadMessage {
+ pub enum ClientHandlerMessage {
++    SetPing(u16),
+     Send(Vec<u8>),
+@@ -45,6 +47,2 @@ pub enum MainThreadMessage {
      },
 -
 -    Abort {
@@ -7018,15 +7038,14 @@ index 26925c9..cc07bb5 100644
  }
 \ No newline at end of file
 diff --git a/src/net/run_network.rs b/src/net/run_network.rs
-index 469cadd..8a64160 100644
+index 469cadd..0844b28 100644
 --- a/src/net/run_network.rs
 +++ b/src/net/run_network.rs
 @@ -1,3 +1,2 @@
  use crate::net::client::handle_client;
 -use core::panic;
  use std::collections::HashMap;
-@@ -8,6 +7,5 @@
- use crate::server::player::player::ClientId;
+@@ -9,5 +8,4 @@ use crate::server::player::player::ClientId;
  
 -/// runs the network thread. It is very important that nothing here panics without alerting the main thread.
 -/// if a handle_client panics, it should send a disconnect player to the main thread. (however we dont have anything that could panic there atm)
@@ -7040,6 +7059,14 @@ index 469cadd..8a64160 100644
 -        panic!("{}", err)
 -    });
      println!("Network thread listening on 127.0.0.1:4972");
+@@ -43,2 +37,7 @@ pub async fn run_network_thread(
+                 match msg {
++                    NetworkThreadMessage::SetPing { client_id, ms } => {
++                        if let Some(tx) = clients.get(&client_id) {
++                            let _ = tx.send(ClientHandlerMessage::SetPing(ms));
++                        }
++                    }
+                     NetworkThreadMessage::SendPackets { client_id, buffer } => {
 diff --git a/src/server/commands/impl/fly.rs b/src/server/commands/impl/fly.rs
 new file mode 100644
 index 0000000..025febf
@@ -7251,3 +7278,231 @@ index 6f0d727..0000000
 -        Vec::new()
 -    }
 -}
+diff --git a/src/net/client.rs b/src/net/client.rs
+index 2eeb912..effd1fc 100644
+--- a/src/net/client.rs
++++ b/src/net/client.rs
+@@ -41,14 +41,18 @@ pub async fn handle_client(
+ 
++    let mut incoming = DelayLine::<BytesMut>::default();
++    let mut outgoing = DelayLine::<Vec<u8>>::default();
++    let mut staging = BytesMut::new();
++    let mut delay = Duration::ZERO;
++
+     loop {
++        // Keep the original read/write path when disabled. During a transition
++        // new bytes must stay behind any earlier bytes still in flight.
++        let staged = !delay.is_zero() || !incoming.queue.is_empty();
++        let dst = if staged { &mut staging } else { &mut bytes };
+         tokio::select! {
+-            result = socket.read_buf(&mut bytes) => {
++            result = socket.read_buf(dst), if incoming.has_room() => {
+                 match result {
+-                    Ok(0) => { 
+-                        // Channel closed normally
+-                        break 
+-                    },
+-                    
+-                    Ok(_) => {
+-                        read_packets(&mut bytes, &mut client, &network_tx, &main_tx).await
+-                    }
++                    Ok(0) => break,
++                    Ok(_) if staged => incoming.push(staging.split(),delay),
++                    Ok(_) => read_packets(&mut bytes,&mut client,&network_tx,&main_tx).await,
+                     Err(e) => {
+@@ -59,14 +63,27 @@ pub async fn handle_client(
+             }
+-
+-            Some(message) = rx.recv() => {
++            data = incoming.next(), if !incoming.queue.is_empty() => {
++                bytes.extend_from_slice(&data);
++                read_packets(&mut bytes,&mut client,&network_tx,&main_tx).await;
++            }
++            data = outgoing.next(), if !outgoing.queue.is_empty() => {
++                if socket.write_all(&data).await.is_err() {break;}
++            }
++            message = rx.recv(), if outgoing.has_room() => {
+                 match message {
+-                    ClientHandlerMessage::Send(data) => {
+-                        if let Err(e) = socket.write_all(&data).await {
+-                            eprintln!("write error: {e}");
+-                            break
++                    Some(ClientHandlerMessage::SetPing(ms)) => {
++                        delay = Duration::from_micros(u64::from(ms)*500);
++                    }
++                    Some(ClientHandlerMessage::Send(data)) => {
++                        if delay.is_zero() && outgoing.queue.is_empty() {
++                            if socket.write_all(&data).await.is_err(){break;}
++                        } else {
++                            outgoing.push(data,delay);
+                         }
+                     }
+-
+-                    ClientHandlerMessage::CloseHandler => {
+-                        break
++                    Some(ClientHandlerMessage::CloseHandler) | None => {
++                        // Deliver the final disconnect in order before closing.
++                        while !outgoing.queue.is_empty() {
++                            if socket.write_all(&outgoing.next().await).await.is_err(){break;}
++                        }
++                        break;
+                     }
+@@ -85,8 +102,13 @@ async fn read_packets(
+     network_thread_tx: &UnboundedSender<NetworkThreadMessage>,
+-    main_thread_tx: &UnboundedSender<MainThreadMessage>
++    main_thread_tx: &UnboundedSender<MainThreadMessage>,
+ ) {
+     while let Some(mut buffer) = read_whole_packet(buffer).await {
+-        let context = ProcessContext { network_thread_tx, main_thread_tx, };
++        let context = ProcessContext {
++            network_thread_tx,
++            main_thread_tx,
++        };
+         match client.connection_state {
+-            Handshaking => parse_from_packets::<HandshakePacket>(&mut buffer, client, context).await,
++            Handshaking => {
++                parse_from_packets::<HandshakePacket>(&mut buffer, client, context).await
++            }
+             Status => parse_from_packets::<Status>(&mut buffer, client, context).await,
+@@ -98,10 +120,8 @@ async fn read_packets(
+                             eprintln!("error processing {err}");
+-                            continue
++                            continue;
+                         }
+-                        let _ = main_thread_tx.send(
+-                            MainThreadMessage::PacketReceived {
+-                                client_id: client.client_id, 
+-                                packet
+-                            }
+-                        );
++                        let _ = main_thread_tx.send(MainThreadMessage::PacketReceived {
++                            client_id: client.client_id,
++                            packet,
++                        });
+                     }
+@@ -136,3 +156,3 @@ async fn parse_from_packets<'a, P: PacketDeserializable + ProcessPacket>(
+     client: &mut Client,
+-    process_context: ProcessContext<'a>
++    process_context: ProcessContext<'a>,
+ ) {
+@@ -148,2 +168,42 @@ async fn parse_from_packets<'a, P: PacketDeserializable + ProcessPacket>(
+     }
+-}
+\ No newline at end of file
++}
++use std::{collections::VecDeque, time::Duration};
++use tokio::time::{sleep_until, Instant};
++
++#[derive(Default)]
++struct DelayLine<T> {
++    queue: VecDeque<(Instant, T)>,
++    bytes: usize,
++}
++
++impl<T: AsRef<[u8]>> DelayLine<T> {
++    fn has_room(&self) -> bool {
++        self.bytes < 16 * 1024 * 1024 && self.queue.len() < 8192
++    }
++    fn push(&mut self, data: T, delay: Duration) {
++        self.bytes += data.as_ref().len();
++        self.queue.push_back((Instant::now() + delay, data));
++    }
++    // Only remove data after waking. Losing a select race cannot drop a packet.
++    async fn next(&mut self) -> T {
++        let deadline = self.queue.front().unwrap().0;
++        if deadline > Instant::now() {
++            sleep_until(deadline).await;
++        }
++        let (_, data) = self.queue.pop_front().unwrap();
++        self.bytes -= data.as_ref().len();
++        data
++    }
++}
++
++#[tokio::test]
++async fn reducing_delay_preserves_order() {
++    let mut line = DelayLine::default();
++    let start = Instant::now();
++    line.push(vec![1], Duration::from_millis(12));
++    line.push(vec![2], Duration::ZERO);
++    assert_eq!(line.next().await, vec![1]);
++    assert!(start.elapsed() >= Duration::from_millis(12));
++    assert_eq!(line.next().await, vec![2]);
++    assert_eq!(line.bytes, 0);
++}
+diff --git a/src/server/commands/impl/ping.rs b/src/server/commands/impl/ping.rs
+new file mode 100644
+index 0000000..627f1d3
+--- /dev/null
++++ b/src/server/commands/impl/ping.rs
+@@ -0,0 +1,70 @@
++use crate::net::internal_packets::NetworkThreadMessage;
++use crate::server::commands::{
++    argument::Argument, command::CommandMetadata, outcome::Outcome, PickaxeMode,
++};
++use crate::server::player::player::Player;
++use crate::server::world::World;
++use std::fs;
++
++pub struct Ping;
++
++impl Ping {
++    fn parse(value: &str) -> Option<u16> {
++        value.parse::<u16>().ok().filter(|&ms| ms <= 2000)
++    }
++    pub(crate) fn load(username: &str) -> u16 {
++        fs::read_to_string(PickaxeMode::preference_path(username, "ping", "txt"))
++            .ok()
++            .and_then(|s| Self::parse(s.trim()))
++            .unwrap_or(0)
++    }
++    pub(crate) fn apply(player: &Player) -> anyhow::Result<()> {
++        player.network_tx.send(NetworkThreadMessage::SetPing {
++            client_id: player.client_id,
++            ms: player.ping_ms,
++        })?;
++        Ok(())
++    }
++}
++
++impl CommandMetadata for Ping {
++    const NAME: &'static str = "ping";
++
++    fn run(_: &mut World, player: &mut Player, args: &[&str]) -> anyhow::Result<Outcome> {
++        if let Some(value) = args.first() {
++            let Some(ms) = Self::parse(value) else {
++                player.send_message("§eUse /ping with a whole number from 0 to 2000 ms.");
++                return Ok(Outcome::Success);
++            };
++            let path = PickaxeMode::preference_path(&player.profile.username, "ping", "txt");
++            if fs::create_dir_all(path.parent().unwrap())
++                .and_then(|_| fs::write(path, ms.to_string()))
++                .is_err()
++            {
++                player.send_message("§cCould not save ping. Your setting is unchanged.");
++                return Ok(Outcome::Success);
++            }
++            player.ping_ms = ms;
++            Self::apply(player)?;
++        }
++        player.send_message(&format!(
++            "§bAdded ping §f{} ms §7(round trip)",
++            player.ping_ms
++        ));
++        Ok(Outcome::Success)
++    }
++
++    fn arguments(_: &mut World, _: &mut Player) -> Vec<Argument> {
++        vec![Argument::new("ms", false, vec![])]
++    }
++}
++
++#[test]
++fn accepts_custom_milliseconds() {
++    for ms in 0..=2000 {
++        assert_eq!(Ping::parse(&ms.to_string()), Some(ms));
++    }
++    for invalid in ["-1", "1.5", "2001", "65536", "abc", ""] {
++        assert_eq!(Ping::parse(invalid), None);
++    }
++}
