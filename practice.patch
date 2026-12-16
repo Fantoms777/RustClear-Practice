@@ -9016,3 +9016,184 @@ index 9f1a815..d637a6f 100644
 +    }
 +
      /// Verifies `apply_pattern` actually produces 4 pairwise-distinct `block_data` arrays (and
+diff --git a/src/dungeon/room/teleport_maze.rs b/src/dungeon/room/teleport_maze.rs
+index 82383fd..a20a382 100644
+--- a/src/dungeon/room/teleport_maze.rs
++++ b/src/dungeon/room/teleport_maze.rs
+@@ -33,10 +33,4 @@
+ //!   pad in one of the 7 ordinary chambers, same as every other pad's `dest` (see below).
+-//! - `EXIT_PAD` (15, 69, 14) - physically sits in the *reward room* (the same room the chest is
+-//!   in), not out in the maze proper - a player only ever encounters it after already reaching
+-//!   the reward chest. Reaching it always (a fixed override, not the random `dest` matching, and
+-//!   it never participates in that matching at all) sends the player back to `EXIT_DESTINATION` -
+-//!   "the start," facing north (confirmed, not toward `look_at_index` like every other teleport -
+-//!   this one's a plain shortcut, not a "keep going" step) - purely a convenience to leave and try
+-//!   again, with *no* effect on `chest_revealed`. Not the win condition (an earlier version of
+-//!   this file wrongly treated it as one).
++//! - `EXIT_PAD` (15, 69, 14) is in the reward room. Its incoming link leads to the
++//!   reward platform. Stepping on it from inside sends the player back to the start.
+ //! - `look_at_index` - *not* a fixed pad, and not `EXIT_PAD` either. Reaching it (from anywhere,
+@@ -64,14 +58,4 @@
+ //!
+-//! The reward chest at (15, 70, 20) - real, already part of this room's static layout, and
+-//! confirmed to be what real Hypixel actually calls a "Puzzle Chest" specifically, not a generic
+-//! secret chest - becomes a genuine secret chest here anyway (`DungeonSecret`/`SecretType::Chest`,
+-//! the same mechanism every other dungeon secret chest uses - there's no behavioral difference
+-//! that would need its own separate code path) only once `look_at_index` is reached
+-//! (`reveal_reward_chest` clears the static block and spawns a fresh one in its place) - it's
+-//! physically unreachable before that anyway (the small reward room has no walkable connection to
+-//! the maze, only the reward teleport reaches it), so there's no regression in leaving it
+-//! non-interactable until then. Confirmed: reaching it only reveals the chest - *opening* it is
+-//! the actual win condition (`DungeonSecret::puzzle_room_index`), unlike e.g. Creeper Beams, which
+-//! completes on its own. It also carries a "blessing" - see `SOLVE_BLESSING_TEXTURE`'s doc
+-//! comment.
++//! Both routes to the reward platform activate the same chest. Opening it completes
++//! the puzzle and awards the blessing.
+ 
+@@ -274,4 +258,3 @@ const ENTRANCE_SECTION: u8 = 3;
+ /// to have). `EXIT_PAD`'s own *outgoing* `dest` link is simply never read - `tick_player` checks
+-/// for it before ever consulting `dest` - so which pad ends up linked to it doesn't matter, only
+-/// that every pad has *some* partner.
++/// for it before consulting `dest`. The incoming link is a shortcut to the chest.
+ ///
+@@ -466,4 +449,2 @@ fn tick_player(state_rc: &Rc<RefCell<TeleportMazeState>>, world: &mut World, cli
+     // entry there is never read - see `build_maze_graph`) and has no effect on `chest_revealed`.
+-    // Checked before anything else, same as `is_win` needs to be checked before consulting `dest`
+-    // for any other pad - both are "don't route this one through the matching" cases.
+     if pad_index == state_rc.borrow().exit_index {
+@@ -488,18 +469,9 @@ fn tick_player(state_rc: &Rc<RefCell<TeleportMazeState>>, world: &mut World, cli
+ 
+-    let look_at_index = state_rc.borrow().look_at_index;
+-    let (landing_index, is_win) = if pad_index == look_at_index {
+-        (pad_index, true)
+-    } else {
+-        let landing = state_rc.borrow().dest[pad_index];
+-        (landing, landing == look_at_index)
++    // A random link can enter the reward room through its exit pad. Route
++    // both arrivals through the same reveal before the player can click.
++    let (landing_index, look_at_index, exit_index) = {
++        let state = state_rc.borrow();
++        (state.dest[pad_index], state.look_at_index, state.exit_index)
+     };
+-
+-    if pad_index != landing_index {
+-        // Only actually happens when `pad_index` isn't itself the goal - mark them as standing
+-        // on `landing_index` now, otherwise the very next tick's position check would see them
+-        // "newly" on it (they never left) and immediately re-fire its teleport too.
+-        state_rc.borrow_mut().player_pad.insert(client_id, Some(landing_index));
+-    }
+-
+-    if is_win {
++    if pad_index == look_at_index || landing_index == look_at_index || landing_index == exit_index {
+         teleport_to_reward_chest(state_rc, world, client_id);
+@@ -508,5 +480,5 @@ fn tick_player(state_rc: &Rc<RefCell<TeleportMazeState>>, world: &mut World, cli
+ 
++    // Avoid firing the destination pad again before the player steps off.
++    state_rc.borrow_mut().player_pad.insert(client_id, Some(landing_index));
+     let landing_pos = state_rc.borrow().pads[landing_index];
+-    // `landing_index` can never equal `look_at_index` here (that's `is_win`, already handled and
+-    // returned above), so there's always a real, different pad to point the camera at.
+     let look_at_pos = state_rc.borrow().pads[look_at_index];
+@@ -627 +599,102 @@ fn reveal_reward_chest(world: &mut World, room_index: usize, chest_pos: BlockPos
+ }
++
++#[test]
++fn short_route_into_reward_room_allows_immediate_chest_click() {
++    use crate::dungeon::{
++        dungeon::Dungeon,
++        room::{room::RoomSegment, room_data::RoomData},
++    };
++    use crate::net::{
++        packets::packet::ProcessPacket, protocol::play::serverbound::PlayerBlockPlacement,
++    };
++    use crate::server::{
++        block::block_interact_action::BlockInteractAction,
++        player::player::{GameProfile, Player},
++        server::Server,
++    };
++
++    let data = RoomData::from_raw_json(include_str!(
++        "../../room_data/rooms/72,teleport_maze,-60,-456.json"
++    ));
++    let room = Room::new(
++        vec![RoomSegment {
++            x: 0,
++            z: 0,
++            neighbours: [None; 4],
++        }],
++        &[],
++        data,
++    );
++    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
++    let mut s = Server::initialize_with_dungeon(
++        tx,
++        Dungeon::from_layout(vec![], vec![room]).unwrap(),
++        Default::default(),
++        Default::default(),
++    );
++    s.world.server = &mut s;
++    s.dungeon.server = &mut s;
++    crate::populate_dungeon_world(&mut s).unwrap();
++    let maze = s.dungeon.rooms[0].teleport_maze_state.clone().unwrap();
++    let (entry, shortcut, chest, exit, start) = {
++        let mut m = maze.borrow_mut();
++        // Enter the first chamber, then take its link to the reward-room pad.
++        let entrance = PAD_POSITIONS
++            .iter()
++            .position(|&b| b == ENTRANCE_PAD)
++            .unwrap();
++        let exit = m.exit_index;
++        m.look_at_index = 2;
++        for (a, b) in [(entrance, 0), (1, exit), (2, 4)] {
++            m.dest[a] = b;
++            m.dest[b] = a;
++        }
++        (
++            m.pads[entrance],
++            m.pads[1],
++            m.chest_pos,
++            m.pads[exit],
++            m.exit_destination,
++        )
++    };
++    let feet = |b: BlockPos| DVec3::new(b.x as f64 + 0.5, b.y as f64 + 1., b.z as f64 + 0.5);
++    let profile = GameProfile {
++        uuid: uuid::Uuid::nil(),
++        username: "MazeTest".into(),
++        properties: Default::default(),
++    };
++    let player = Player::new(&mut s, 1, profile, feet(entry), 0., 0.);
++    s.world.players.insert(1, player);
++    tick_player(&maze, &mut s.world, 1);
++    assert!(!maze.borrow().chest_revealed);
++    s.world.tick_count += TELEPORT_GRACE_TICKS;
++    s.world.players.get_mut(&1).unwrap().position = feet(shortcut);
++    tick_player(&maze, &mut s.world, 1);
++    assert!(maze.borrow().chest_revealed);
++    assert!(!s.dungeon.rooms[0].puzzle_completed);
++    let Some(BlockInteractAction::Chest { secret }) =
++        s.world.interactable_blocks.get(&chest).cloned()
++    else {
++        panic!("missing maze chest")
++    };
++    let mut p = s.world.players.remove(&1).unwrap();
++    PlayerBlockPlacement {
++        position: chest,
++        placed_direction: 1,
++        item_stack: None,
++        facing_x: 8,
++        facing_y: 8,
++        facing_z: 8,
++    }
++    .process_with_player(&mut p);
++    assert!(secret.borrow().obtained);
++    assert!(s.dungeon.rooms[0].puzzle_completed);
++    p.position = feet(exit);
++    s.world.players.insert(1, p);
++    s.world.tick_count += TELEPORT_GRACE_TICKS;
++    tick_player(&maze, &mut s.world, 1);
++    assert_eq!(
++        s.world.players[&1].position,
++        DVec3::new(start.x as f64 + 0.5, start.y as f64, start.z as f64 + 0.5)
++    );
++}
