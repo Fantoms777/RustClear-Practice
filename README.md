@@ -41,6 +41,7 @@ Type `/help` for the current mode. Use **Tab** to complete room names and termin
 | --- | --- |
 | `/mort` | Open the ready menu |
 | `/newrun` | Click the head in the party menu to generate a new dungeon |
+| `/room` | Show the current room, its objective and up to three remaining starred mob locations |
 | `/dscore` | Show room and secret counts and the projected score after Blood and the boss |
 | `/term <type>` | Practice a terminal |
 

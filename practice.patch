@@ -902,7 +902,7 @@ index ad9d4c6..cf1ab65 100644
 +    assert_eq!(w.entities_for_removal.iter().filter(|&&e| e == id).count(),1);
 +}
 diff --git a/src/server/entity/dungeon_mobs/spawner.rs b/src/server/entity/dungeon_mobs/spawner.rs
-index 5749eec..18f7de5 100644
+index 5749eec..9a34fde 100644
 --- a/src/server/entity/dungeon_mobs/spawner.rs
 +++ b/src/server/entity/dungeon_mobs/spawner.rs
 @@ -27,3 +27,3 @@ use crate::server::items::item_stack::{ItemStack, ItemStackExt};
@@ -996,20 +996,29 @@ index 5749eec..18f7de5 100644
 +}
 +
  fn spawn_single_mob(world: &mut World, room_index: usize, room: &Room, corner: BlockPos, spawn: &MobSpawnJson) {
-@@ -115,5 +164,2 @@ fn spawn_single_mob(world: &mut World, room_index: usize, room: &Room, corner: B
+@@ -115,13 +164,9 @@ fn spawn_single_mob(world: &mut World, room_index: usize, room: &Room, corner: B
      let counts_toward_clear = spawn.is_starred && archetype.is_some();
 -    if counts_toward_clear {
 -        world.server_mut().dungeon.rooms[room_index].starred_mobs_remaining += 1;
 -    }
  
-@@ -249,2 +295,6 @@ pub(crate) fn spawn_active_mob(
+-    // Fels doesn't start as a live, wandering mob - it lies dormant as an "Enderman head on
+-    // the floor" marker until a player stumbles right on top of it, per the corrected
+-    // spec. Everything else spawns active immediately, same as before.
++    // Required Fels must be visible and attackable like every other star.
++    // Only incidental Fels can hide as a floor marker.
+     let full_name = spawn.full_name.clone();
+ 
+-    if archetype == Some(DungeonMobType::Fels) {
+-        spawn_fels_marker(world, room_index, counts_toward_clear, world_pos, yaw, base_kind, spawn_as_npc, upside_down, equipment, nametag, full_name);
++    if archetype == Some(DungeonMobType::Fels) && !counts_toward_clear {
++        spawn_fels_marker(world, room_index, world_pos, yaw, base_kind, spawn_as_npc, upside_down, equipment, nametag, full_name);
+         return;
+@@ -249,2 +294,3 @@ pub(crate) fn spawn_active_mob(
          world.entity_starred_mob_room.insert(entity_id, room_index);
-+        // Fels already reserved its slot when its marker spawned.
-+        if archetype != Some(DungeonMobType::Fels) {
-+            world.server_mut().dungeon.rooms[room_index].starred_mobs_remaining += 1;
-+        }
++        world.server_mut().dungeon.rooms[room_index].starred_mobs_remaining += 1;
      }
-@@ -863,5 +913,5 @@ impl EntityImpl for DungeonPlayerMobImpl {
+@@ -863,5 +909,5 @@ impl EntityImpl for DungeonPlayerMobImpl {
  
 -        let team_name = format!("dmob{}", entity.id);
 +        let team_name = "npc_hide";
@@ -1017,18 +1026,29 @@ index 5749eec..18f7de5 100644
 -            name: SizedString::truncated(&team_name),
 +            name: SizedString::truncated(team_name),
              display_name: SizedString::truncated(""),
-@@ -872,3 +922,3 @@ impl EntityImpl for DungeonPlayerMobImpl {
+@@ -872,3 +918,3 @@ impl EntityImpl for DungeonPlayerMobImpl {
              players: vec![SizedString::truncated(&self.username)],
 -            action: CREATE_TEAM,
 +            action: ADD_PLAYER,
              friendly_flags: 0,
-@@ -975,2 +1025,5 @@ fn spawn_fels_marker(
- 
-+    if counts_toward_clear {
-+        world.server_mut().dungeon.rooms[room_index].starred_mobs_remaining += 1;
-+    }
-     let head_equipment = Equipment { helmet: Some(fels_marker_head()), ..Default::default() };
-@@ -1037 +1090,42 @@ impl EntityImpl for FelsMarkerImpl {
+@@ -946,3 +992,2 @@ fn spawn_fels_marker(
+     room_index: usize,
+-    counts_toward_clear: bool,
+     world_pos: DVec3,
+@@ -963,3 +1008,2 @@ fn spawn_fels_marker(
+         room_index,
+-        counts_toward_clear,
+         yaw,
+@@ -994,3 +1038,2 @@ struct FelsMarkerImpl {
+     room_index: usize,
+-    counts_toward_clear: bool,
+     yaw: f32,
+@@ -1023,3 +1066,3 @@ impl EntityImpl for FelsMarkerImpl {
+             true,
+-            self.counts_toward_clear,
++            false,
+             self.trigger_pos,
+@@ -1037 +1080,80 @@ impl EntityImpl for FelsMarkerImpl {
  }
 +
 +#[test]
@@ -1070,6 +1090,44 @@ index 5749eec..18f7de5 100644
 +    s.dungeon.doors[0].opened = true;
 +    s.dungeon.update_map_for_room(0);
 +    assert!(!s.dungeon.doors[0].key_granted);
++}
++
++#[test]
++fn required_fels_and_miniboss_reconcile_without_double_keys() {
++    use crate::dungeon::{door::{Door, DoorType}, dungeon::Dungeon,
++        room::{room::RoomSegment, room_data::RoomData}};
++    use crate::server::{server::Server, block::block_parameter::Axis};
++    let room = |x| Room::new(vec![RoomSegment { x, z: 0, neighbours: [None;4] }], &[], RoomData::dummy());
++    let door = Door { x: -169, z: -185, direction: Axis::X, door_type: DoorType::WITHER,
++        key_granted: false, opened: false };
++    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
++    let mut s = Server::initialize_with_dungeon(tx,
++        Dungeon::from_layout(vec![door], vec![room(0), room(1)]).unwrap(),
++        Default::default(), Default::default());
++    s.world.server = &mut s;
++    s.dungeon.server = &mut s;
++    let boss = spawn_shadow_assassin(&mut s.world, 0, true, DVec3::new(-185.5, 70., -185.5), 0.).unwrap();
++    let spawn: MobSpawnJson = serde_json::from_str(r#"{"runIndex":1,"mobType":"enderman","fullName":"Fels","isStarred":true,"relX":0,"relY":0,"relZ":0}"#).unwrap();
++    let mut sample = room(0);
++    sample.room_data.bottom = 70;
++    spawn_single_mob(&mut s.world, 0, &sample, BlockPos { x:-184, y:70, z:-184 }, &spawn);
++    let fels = *s.world.entity_mob_ai.iter().find(|(_, ai)| ai.archetype == DungeonMobType::Fels).unwrap().0;
++    s.dungeon.rooms[0].entered = true;
++    s.dungeon.rooms[0].mobs_spawned = true;
++    assert_eq!(s.dungeon.rooms[0].starred_mobs_remaining, 2);
++    s.dungeon.rooms[0].starred_mobs_remaining = 1;
++    crate::server::entity::dungeon_mobs::ai::combat::kill_mob(&mut s.world, boss);
++    assert_eq!(s.dungeon.rooms[0].starred_mobs_remaining, 1);
++    assert_eq!(s.dungeon.keys.wither, 0);
++    s.world.despawn_entity(fels);
++    s.world.tick_count = 19;
++    s.world.tick().unwrap();
++    assert!(s.dungeon.rooms[0].is_cleared());
++    assert_eq!(s.dungeon.keys.wither, 1);
++    s.dungeon.rooms[0].starred_mobs_remaining = 3;
++    s.world.reconcile_stars();
++    assert!(s.dungeon.rooms[0].is_cleared());
++    assert_eq!(s.dungeon.keys.wither, 1);
 +}
 diff --git a/src/server/entity/player_skin_bits.rs b/src/server/entity/player_skin_bits.rs
 index fdbbbfb..3527973 100644
@@ -3313,10 +3371,10 @@ index 3faaebd..5866205 100644
      pub fn new_packet(&self) -> PlayerListItem {
 diff --git a/src/server/commands/impl/help.rs b/src/server/commands/impl/help.rs
 new file mode 100644
-index 0000000..eeb4810
+index 0000000..7fe5a76
 --- /dev/null
 +++ b/src/server/commands/impl/help.rs
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,61 @@
 +use crate::server::commands::{argument::Argument, command::CommandMetadata, outcome::Outcome};
 +use crate::server::player::player::Player;
 +use crate::server::world::World;
@@ -3368,7 +3426,9 @@ index 0000000..eeb4810
 +        player.send_message("§b/pickaxe [old|new] §7Check or change mining mode");
 +        player.send_message("§b/resetinv §7Restore all items and reset the saved layout");
 +        player.send_message("§b/restart §7Fresh session (rejoin)  §b/stop §7Shut down server");
-+        player.send_message("§b/locraw §7Location data");
++        if !boss {
++            player.send_message("§b/room §7Room name and remaining objectives");
++        }
 +        Ok(Outcome::Success)
 +    }
 +
@@ -3377,10 +3437,10 @@ index 0000000..eeb4810
 +    }
 +}
 diff --git a/src/server/commands/impl/mod.rs b/src/server/commands/impl/mod.rs
-index 50d7bdf..d8a5a52 100644
+index 50d7bdf..5e48f46 100644
 --- a/src/server/commands/impl/mod.rs
 +++ b/src/server/commands/impl/mod.rs
-@@ -1,3 +1,6 @@
+@@ -1,8 +1,10 @@
 +pub mod ping;
 +pub mod session;
 +pub mod fly;
@@ -3388,7 +3448,8 @@ index 50d7bdf..d8a5a52 100644
  pub mod cnc;
 -pub mod depth_strider;
  pub mod dscore;
-@@ -5,4 +8,3 @@ pub mod locraw;
+-pub mod locraw;
++pub mod room;
  pub mod mort;
 -pub mod p3;
 -pub mod p3s;
@@ -3561,7 +3622,7 @@ index 0000000..2fd6ba9
 +    }
 +}
 diff --git a/src/server/commands/mod.rs b/src/server/commands/mod.rs
-index ce2c472..f711f4f 100644
+index ce2c472..9d5dc06 100644
 --- a/src/server/commands/mod.rs
 +++ b/src/server/commands/mod.rs
 @@ -1 +1,6 @@
@@ -3571,11 +3632,12 @@ index ce2c472..f711f4f 100644
 +use r#impl::help::Help;
 +use r#impl::resetinv::ResetInv;
  use crate::server::commands::argument::Argument;
-@@ -4,3 +9,2 @@ use crate::server::commands::outcome::Outcome;
+@@ -4,8 +9,7 @@ use crate::server::commands::outcome::Outcome;
  use crate::server::commands::r#impl::cnc::Cnc;
 -use crate::server::commands::r#impl::depth_strider::DepthStrider;
  use crate::server::commands::r#impl::dscore::DScore;
-@@ -8,4 +12,4 @@ use crate::server::commands::r#impl::locraw::Locraw;
+-use crate::server::commands::r#impl::locraw::Locraw;
++use crate::server::commands::r#impl::room::RoomInfo;
  use crate::server::commands::r#impl::mort::Mort;
 -// use crate::server::commands::r#impl::p3::P3;
 -// use crate::server::commands::r#impl::p3s::P3S;
@@ -3591,8 +3653,9 @@ index ce2c472..f711f4f 100644
 +    Fly,
 +    ResetInv,
      Mort,
+-    Locraw,
 +    Pickaxe,
-     Locraw,
++    RoomInfo,
      Term,
 -    DepthStrider,
      DScore,
@@ -3602,7 +3665,7 @@ index ce2c472..f711f4f 100644
 +            crate::dungeon::p3::drill::command(player,parts[0],parts.get(1).copied().unwrap_or(""));
 +            return Ok(());
 +        }
-+        if player.p3.is_some() && !matches!(parts[0], "help" | "ping" | "locraw" | "pickaxe" | "resetinv" | "fly" | "restart" | "stop" | "term") {
++        if player.p3.is_some() && !matches!(parts[0], "help" | "ping" | "pickaxe" | "resetinv" | "fly" | "restart" | "stop" | "term") {
 +            player.send_message("§eP3 practice mode. Use /p3 help.");
 +            return Ok(());
 +        }
@@ -4521,7 +4584,7 @@ index 121bff4..accfcd3 100644
 +                        }
                      }
 diff --git a/src/server/entity/dungeon_mobs/ai/combat.rs b/src/server/entity/dungeon_mobs/ai/combat.rs
-index d526f74..232b049 100644
+index d526f74..0ba0173 100644
 --- a/src/server/entity/dungeon_mobs/ai/combat.rs
 +++ b/src/server/entity/dungeon_mobs/ai/combat.rs
 @@ -183,2 +183,3 @@ fn strip_next_king_midas_armor_piece(world: &mut World, entity_id: EntityId, hit
@@ -4539,9 +4602,16 @@ index d526f74..232b049 100644
 +            }
 +        }
      }
-@@ -225,11 +232,5 @@ pub fn kill_mob(world: &mut World, entity_id: EntityId) {
-             room.starred_mobs_remaining = room.starred_mobs_remaining.saturating_sub(1);
+@@ -222,14 +229,11 @@ pub fn kill_mob(world: &mut World, entity_id: EntityId) {
+     if let Some(room_index) = world.entity_starred_mob_room.remove(&entity_id) {
++        let remaining = world.entity_starred_mob_room.iter()
++            .filter(|(id, index)| **index == room_index && world.entities.contains_key(*id))
++            .count() as u32;
+         let dungeon = &mut world.server_mut().dungeon;
+         if let Some(room) = dungeon.rooms.get_mut(room_index) {
+-            room.starred_mobs_remaining = room.starred_mobs_remaining.saturating_sub(1);
 -            if room.starred_mobs_remaining == 0 {
++            room.starred_mobs_remaining = remaining;
 +            if room.combat_complete() {
                  dungeon.update_map_for_room(room_index);
 -                let granted_wither = dungeon.maybe_grant_door_key(room_index, Some(pos), crate::dungeon::room::secrets::PickupKind::Wither);
@@ -7436,7 +7506,7 @@ index 535152d..db8c004 100644
 +    }
 +}
 diff --git a/src/server/world.rs b/src/server/world.rs
-index 1f490c1..bf4e41b 100644
+index 1f490c1..0f81ca8 100644
 --- a/src/server/world.rs
 +++ b/src/server/world.rs
 @@ -18,6 +18,2 @@ use crate::server::utils::player_list::PlayerList;
@@ -7510,11 +7580,45 @@ index 1f490c1..bf4e41b 100644
 +
 +
              
-@@ -344,2 +339,3 @@ impl World {
+@@ -341,2 +336,25 @@ impl World {
+ 
++    // Only required mobs are indexed. Keep their original room even if they wander.
++    pub(crate) fn reconcile_stars(&mut self) {
++        if self.server.is_null() { return; }
++        let dungeon = &mut self.server_mut().dungeon;
++        let mut counts = vec![0u32; dungeon.rooms.len()];
++        self.entity_starred_mob_room.retain(|id, &mut room| {
++            if room >= counts.len() || !self.entities.contains_key(id) {
++                return false;
++            }
++            counts[room] += 1;
++            true
++        });
++        for (index, count) in counts.into_iter().enumerate() {
++            let room = &mut dungeon.rooms[index];
++            if room.starred_mobs_remaining != count {
++                room.starred_mobs_remaining = count;
++                if room.entered && room.mobs_spawned {
++                    dungeon.update_map_for_room(index);
++                }
++            }
++        }
++    }
++
+     pub fn tick(&mut self) -> anyhow::Result<()> {
+@@ -344,2 +362,3 @@ impl World {
          self.tick_count = self.tick_count.wrapping_add(1);
 +        self.restore_mined_blocks();
          
-@@ -396,2 +392,12 @@ impl World {
+@@ -376,2 +395,7 @@ impl World {
+         
++        // Catch removals outside the normal kill path after despawns are flushed.
++        if self.tick_count % 20 == 0 {
++            self.reconcile_stars();
++        }
++
+         // Process AI suspension system (prevents immediate attack on spawn)
+@@ -396,2 +420,12 @@ impl World {
  
 +        for id in take(&mut self.terminator_hits) {
 +            use crate::server::entity::dungeon_mobs::ai::combat;
@@ -7527,13 +7631,13 @@ index 1f490c1..bf4e41b 100644
 +        }
 +
          // Migrate any entity that moved to a different chunk this tick (e.g. a dungeon mob
-@@ -413,4 +419,3 @@ impl World {
+@@ -413,4 +447,3 @@ impl World {
  
 -                // Process scheduled tactical insertions
 -        tactical_insertion::process(self)?;
 +        tactical_insertion::process(self);
          
-@@ -438,44 +443,2 @@ impl World {
+@@ -438,44 +471,2 @@ impl World {
          
 -        // Process Simon Says puzzle timing system
 -        // self.simon_says.tick(self.tick_count);
@@ -7578,14 +7682,14 @@ index 1f490c1..bf4e41b 100644
 -        
 -        
          Ok(())
-@@ -484,2 +447,6 @@ impl World {
+@@ -484,2 +475,6 @@ impl World {
      pub fn set_block_at(&mut self, block: Blocks, x: i32, y: i32, z: i32) {
 +        // Permanent dungeon updates (including clearing to air) supersede old timers.
 +        if !self.mined_blocks.is_empty() {
 +            self.mined_blocks.retain(|opening| opening.pos != BlockPos::new(x, y, z));
 +        }
          self.chunk_grid.set_block_at(block, x, y, z);
-@@ -687,2 +654,2 @@ pub fn iterate_blocks<F>(
+@@ -687,2 +682,2 @@ pub fn iterate_blocks<F>(
      }
 -}
 \ No newline at end of file
@@ -8247,3 +8351,107 @@ index 8c1f9c7..f4ab73d 100644
  pub mod door;
 +pub mod keys;
  pub mod crushers;
+diff --git a/src/server/commands/impl/room.rs b/src/server/commands/impl/room.rs
+new file mode 100644
+index 0000000..be7e966
+--- /dev/null
++++ b/src/server/commands/impl/room.rs
+@@ -0,0 +1,66 @@
++use crate::dungeon::room::room_data::RoomType;
++use crate::server::commands::{argument::Argument, command::CommandMetadata, outcome::Outcome};
++use crate::server::player::player::Player;
++use crate::server::world::World;
++
++pub struct RoomInfo;
++
++impl CommandMetadata for RoomInfo {
++    const NAME: &'static str = "room";
++
++    fn run(world: &mut World, player: &mut Player, _: &[&str]) -> anyhow::Result<Outcome> {
++        world.reconcile_stars();
++        let server = world.server_mut();
++        let dungeon = &server.dungeon;
++        let Some(index) = dungeon.get_player_room(player) else {
++            player.send_message("§7Room • Outside the dungeon");
++            return Ok(Outcome::Success);
++        };
++        let room = &dungeon.rooms[index];
++        let status = match room.room_data.room_type {
++            _ if server.practice_mode => "Secret practice",
++            RoomType::Entrance | RoomType::Fairy | RoomType::Blood | RoomType::Boss => {
++                "No clear required"
++            }
++            RoomType::Puzzle if room.puzzle_failed => "Puzzle failed",
++            _ if room.is_cleared() => "§aCleared",
++            RoomType::Trap => "Trap incomplete",
++            RoomType::Puzzle => "Puzzle incomplete",
++            _ if !room.kingmidas_patterns.is_empty() => "Break the King Midas crypt",
++            _ if !room.entered || !room.mobs_spawned => "Waiting for room activation",
++            _ => "Combat",
++        };
++        player.send_message(&format!("§bRoom §f{} §7• {status}", room.room_data.name));
++        if status == "Combat" {
++            let mut targets: Vec<_> = world
++                .entity_starred_mob_room
++                .iter()
++                .filter(|(_, r)| **r == index)
++                .filter_map(|(id, _)| {
++                    let pos = world.entities.get(id)?.0.position;
++                    Some((player.position.distance_to(&pos), *id, pos))
++                })
++                .collect();
++            targets.sort_by(|a, b| a.0.total_cmp(&b.0));
++            player.send_message(&format!("§e✯ {} remaining", targets.len()));
++            for (_, id, pos) in targets.into_iter().take(3) {
++                let name = world
++                    .entity_mob_ai
++                    .get(&id)
++                    .map(|ai| format!("{:?}", ai.archetype))
++                    .unwrap_or_else(|| "Mob".into());
++                player.send_message(&format!(
++                    "§e{name} §7at {} {} {}",
++                    pos.x.floor(),
++                    pos.y.floor(),
++                    pos.z.floor()
++                ));
++            }
++        }
++        Ok(Outcome::Success)
++    }
++
++    fn arguments(_: &mut World, _: &mut Player) -> Vec<Argument> {
++        vec![]
++    }
++}
+diff --git a/src/server/commands/impl/locraw.rs b/src/server/commands/impl/locraw.rs
+deleted file mode 100644
+index 40753d8..0000000
+--- a/src/server/commands/impl/locraw.rs
++++ /dev/null
+@@ -1,25 +0,0 @@
+-use crate::server::commands::argument::Argument;
+-use crate::server::commands::command::CommandMetadata;
+-use crate::server::commands::outcome::Outcome;
+-// use crate::net::packets::client_bound::chat::{Chat, CHAT};
+-use crate::server::player::player::Player;
+-use crate::server::world::World;
+-
+-pub struct Locraw;
+-
+-impl CommandMetadata for Locraw {
+-    const NAME: &'static str = "locraw";
+-
+-    fn run(world: &mut World, player: &mut Player, args: &[&str]) -> anyhow::Result<Outcome> {
+-        // player.send_packet(Chat {
+-        //     typ: CHAT,
+-        //     component: ChatComponentTextBuilder::new(r#"{"server":"mini237V","gametype":"SKYBLOCK","mode":"dungeon","map":"Dungeon"}"#).build(),
+-        // })?;
+-
+-        Ok(Outcome::Success)
+-    }
+-
+-    fn arguments(world: &mut World, player: &mut Player) -> Vec<Argument> {
+-        Vec::new()
+-    }
+-}
+\ No newline at end of file
