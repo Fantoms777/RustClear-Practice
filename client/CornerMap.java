@@ -10,7 +10,7 @@ import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import org.lwjgl.opengl.GL11;
 
-@Mod(modid="rustclearcorner",name="RustClear Corner Map",version="4.1",clientSideOnly=true,acceptableRemoteVersions="*")
+@Mod(modid="rustclearcorner",name="RustClear Corner Map",version="4.2",clientSideOnly=true,acceptableRemoteVersions="*")
 public final class CornerMap {
     // Cancel the physical press before Minecraft queues an attack or starts swinging.
     // The local server marks only the enabled player's AOTV, including after swaps.
@@ -209,15 +209,75 @@ public final class CornerMap {
             factor=sr.getMethod("func_78325_e");
             height=sr.getMethod("func_78328_b");
             screen=c.getField("field_71462_r");
-            if(prefs.isFile())try(java.util.Scanner in=new java.util.Scanner(prefs)){
-                if(in.hasNextInt())size=adjusted(in.nextInt(),0);
-            } catch(java.io.IOException ignored){}
+            loadPreferences();
+            try {registerMapCommand();} catch(Exception e){e.printStackTrace();}
             MinecraftForge.EVENT_BUS.register(this);
             try {prepare();ready=true;}catch(Exception e){e.printStackTrace();}
         } catch(Exception e) { e.printStackTrace(); }
     }
     private final java.io.File prefs = new java.io.File("config/rustclear-map-size.txt");
     private int size=160, held;
+    private boolean visible=true;
+
+    private void loadPreferences() {
+        // Older versions stored just the size.
+        if(!prefs.isFile()) return;
+        try(java.util.Scanner in=new java.util.Scanner(prefs)){
+            if(in.hasNextInt()) size=adjusted(in.nextInt(),0);
+            if(in.hasNextBoolean()) visible=in.nextBoolean();
+        } catch(java.io.IOException e){System.err.println("[RustClear] Can't read map settings: "+e);}
+    }
+
+    private boolean savePreferences() {
+        try(java.io.PrintWriter out=new java.io.PrintWriter(prefs)){
+            out.println(size);
+            out.println(visible);
+            return !out.checkError();
+        } catch(java.io.IOException e){
+            System.err.println("[RustClear] Can't save map settings: "+e);
+            return false;
+        }
+    }
+
+    private String mapCommand(String[] args) throws Exception {
+        Object current=server.invoke(mc);
+        String host=current==null?null:(String)address.get(current);
+        if(!"127.0.0.1:4972".equals(host) && !"localhost:4972".equalsIgnoreCase(host))
+            return "Join RustClear to use /rcmap.";
+        if(args.length!=0) return "Usage: /rcmap";
+        visible=!visible;
+        held=0;
+        lastMap=null;
+        String status=visible?"Corner map shown.":"Corner map hidden.";
+        return savePreferences()?status:status+" Could not save this setting.";
+    }
+
+    // Use Forge's client command dispatcher so /rcmap never needs a server round trip.
+    // Minecraft classes are available only at runtime in the standalone Forge build.
+    private void registerMapCommand() throws Exception {
+        Class<?> handler=Class.forName("net.minecraftforge.client.ClientCommandHandler");
+        Class<?> command=type("command.ICommand");
+        Method chat=type("command.ICommandSender").getMethod("func_145747_a",type("util.IChatComponent"));
+        Constructor<?> message=type("util.ChatComponentText").getConstructor(String.class);
+        Object toggle=Proxy.newProxyInstance(command.getClassLoader(),new Class<?>[]{command},(self,method,args)->{
+            switch(method.getName()){
+                case "func_71517_b": case "toString": return "rcmap";
+                case "func_71518_a": return "/rcmap";
+                case "func_71519_b": return true;
+                case "func_71514_a": case "func_180525_a": return java.util.Collections.emptyList();
+                case "func_82358_a": return false;
+                case "func_71515_b":
+                    chat.invoke(args[0],message.newInstance(mapCommand((String[])args[1])));
+                    return null;
+                case "hashCode": return System.identityHashCode(self);
+                case "equals": return self==args[0];
+                case "compareTo": return "rcmap".compareTo((String)command.getMethod("func_71517_b").invoke(args[0]));
+                default: throw new UnsupportedOperationException(method.getName());
+            }
+        });
+        handler.getMethod("func_71560_a",command).invoke(handler.getField("instance").get(null),toggle);
+    }
+
     private Method factor, height;
     private Field screen;
     private Constructor<?> resolution;
@@ -236,8 +296,7 @@ public final class CornerMap {
         }
         if(dir!=0 && dir!=held){
             size=adjusted(size,dir);
-            try(java.io.PrintWriter out=new java.io.PrintWriter(prefs)){out.println(size);}
-            catch(java.io.IOException e){System.err.println("[RustClear] Can't save map size: "+e);}
+            savePreferences();
         }
         held=dir;
     }
@@ -283,7 +342,7 @@ public final class CornerMap {
         } catch(Exception e){full=null;e.printStackTrace();}
     }
     @SubscribeEvent(priority=EventPriority.HIGHEST) public void hud(RenderGameOverlayEvent.Post event) {
-        if(event.type!=RenderGameOverlayEvent.ElementType.ALL) return;
+        if(!visible || event.type!=RenderGameOverlayEvent.ElementType.ALL) return;
         try {
             Object w=world.get(mc), s=server.invoke(mc);
             if(w==null || s==null) return;
