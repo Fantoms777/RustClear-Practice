@@ -82,7 +82,7 @@ index d173fb5..b385178 100644
 -use crate::server::block::block_position::BlockPos;
  use crate::server::utils::direction::Direction;
 diff --git a/src/dungeon/room/room.rs b/src/dungeon/room/room.rs
-index b8f7321..ed56ea7 100644
+index b8f7321..1df6c2b 100644
 --- a/src/dungeon/room/room.rs
 +++ b/src/dungeon/room/room.rs
 @@ -10,3 +10,3 @@ use crate::dungeon::room::levers::{get_room_levers, LeverData};
@@ -147,6 +147,35 @@ index b8f7321..ed56ea7 100644
 +                },lever_pos.x,lever_pos.y,lever_pos.z);
 +            }
              // Register the lever as an interactable block
+@@ -1343,2 +1341,8 @@ impl Room {
+ 
++            // The Mines capture has an unlinked switch on the crypt's wool.
++            // Only the floor lever at (14, 80, 3) controls the chest.
++            if (x, y, z) == (14, 81, 4) && self.room_data.name == "Mines"
++                && matches!(block, Blocks::Lever { .. }) {
++                continue;
++            }
+             let bp = BlockPos { x, y, z }.rotate(self.rotation);
+@@ -1578 +1582,19 @@ mod tests {
+ 
++
++#[test]
++fn mines_crypt_leaves_only_the_linked_switch() {
++    let data = RoomData::from_raw_json(include_str!("../../room_data/rooms/73,mines,710,-592.json"));
++    let segments = (0..4).map(|i| RoomSegment { x: i % 2, z: i / 2, neighbours: [None; 4] }).collect();
++    let mut room = Room::new(segments, &[], data);
++    let mut world = World::new();
++    room.load_into_world(0, &mut world);
++    let support = room.get_world_block_pos(&BlockPos::new(14, 81, 3));
++    let real = room.get_world_block_pos(&BlockPos::new(14, 80, 3));
++    let extra = room.get_world_block_pos(&BlockPos::new(14, 81, 4));
++    assert!(!room.explode_crypt_near(&mut world, &support, 2).is_empty());
++    assert_eq!(world.get_block_at(support.x, support.y, support.z), Blocks::Air);
++    assert_eq!(world.get_block_at(extra.x, extra.y, extra.z), Blocks::Air);
++    assert!(matches!(world.get_block_at(real.x, real.y, real.z), Blocks::Lever { .. }));
++    assert!(world.interactable_blocks.contains_key(&real));
++    assert!(!world.interactable_blocks.contains_key(&extra));
++}
 diff --git a/src/dungeon/room/secrets.rs b/src/dungeon/room/secrets.rs
 index cde419c..eeff689 100644
 --- a/src/dungeon/room/secrets.rs
@@ -1188,9 +1217,14 @@ index 72aacc1..d49df81 100644
 -use crate::net::var_int::VarInt;
  use anyhow::Result;
 diff --git a/src/server/items/etherwarp.rs b/src/server/items/etherwarp.rs
-index 40d6663..90b6ded 100644
+index 40d6663..22f065a 100644
 --- a/src/server/items/etherwarp.rs
 +++ b/src/server/items/etherwarp.rs
+@@ -27,3 +27,3 @@ pub fn handle_ether_warp(
+     let mut start_pos = player.position.clone();
+-    start_pos.y += 1.54; // assume always sneaking
++    start_pos.y += if player.is_sneaking { 1.54 } else { 1.62 };
+ 
 @@ -51,2 +51,3 @@ pub fn handle_ether_warp(
      if let EtherResult::Valid(x, y, z) = traverse_voxels(world, start_pos, end_pos) {
 +        if super::teleport_restricted(player, x as f64 + 0.5, z as f64 + 0.5) { return Ok(()); }
@@ -2527,29 +2561,19 @@ index 5a28ff5..81f1464 100644
 +
  
 diff --git a/src/server/items/mod.rs b/src/server/items/mod.rs
-index 9bfb8ef..afc1539 100644
+index 9bfb8ef..9ebc91a 100644
 --- a/src/server/items/mod.rs
 +++ b/src/server/items/mod.rs
-@@ -8,7 +8,6 @@ use indoc::indoc;
- use std::collections::HashMap;
- 
+@@ -10,3 +10,2 @@ use std::collections::HashMap;
  pub mod item_stack;
 -mod ether_transmission;
  mod etherwarp;
- pub mod ender_pearl;
- mod hyperion;
-@@ -18,8 +17,6 @@ pub mod jerry_projectile;
- pub mod terminator;
- 
+@@ -20,4 +19,2 @@ pub mod terminator;
  
 -
 -/// List of items available to be used
  #[derive(Copy, Debug, Clone, PartialEq)]
- pub enum Item {
-     SkyblockMenu,
-@@ -42,172 +39,97 @@ pub enum Item {
-     DepthStriderBoots,
- }
+@@ -44,2 +41,44 @@ pub enum Item {
  
 +fn movement_room(player: &Player, x: f64, z: f64) -> Option<crate::dungeon::room::room_data::RoomType> {
 +    use crate::dungeon::room::room_data::RoomType;
@@ -2586,8 +2610,15 @@ index 9bfb8ef..afc1539 100644
 +    let _ = player.server_mut().dungeon.superboom_at(target, radius);
 +}
 +
++pub(crate) fn use_etherwarp(player: &mut Player) -> anyhow::Result<()> {
++    if teleport_restricted(player, player.position.x, player.position.z) {
++        return Ok(());
++    }
++    handle_ether_warp(player, &player.server_mut().world)
++}
++
  impl Item {
- 
+@@ -47,159 +86,40 @@ impl Item {
      pub fn on_right_click(&self, player: &mut Player) -> anyhow::Result<()> {
 +        let pos = player.position;
          match self {
@@ -2608,15 +2639,13 @@ index 9bfb8ef..afc1539 100644
 -                let server = &player.server_mut();
 -                let world = &server.world;
 -
-+                if teleport_restricted(player, pos.x, pos.z) {
-+                    return Ok(());
-+                }
-+                let server = player.server_mut();
                  if player.is_sneaking {
 -                    handle_ether_warp(player, world)?; // Etherwarp with DDA algorithm
-+                    handle_ether_warp(player, &server.world)?;
-                 } else {
+-                } else {
 -                    handle_teleport(player, &server.network_tx)?; // Ether transmission
++                    use_etherwarp(player)?;
++                } else if !teleport_restricted(player, pos.x, pos.z) {
++                    let server = player.server_mut();
 +                    handle_teleport(player, &server.network_tx)?;
                  }
              }
@@ -2772,10 +2801,7 @@ index 9bfb8ef..afc1539 100644
 +                superboom(player, target);
 +                self.restore_stack(player, 64);
              }
-             _ => {}
-         }
-         Ok(())
-     }
+@@ -210,2 +130,8 @@ impl Item {
  
 +    fn restore_stack(&self, player: &mut Player, count: u8) {
 +        let slot = player.held_slot as usize + 36;
@@ -2784,8 +2810,6 @@ index 9bfb8ef..afc1539 100644
 +    }
 +
      pub fn can_move_in_inventory(&self) -> bool {
-         !matches!(self, Item::SkyblockMenu | Item::MagicalMap)
-     }
 diff --git a/src/server/commands/impl/cnc.rs b/src/server/commands/impl/cnc.rs
 index af2f9bb..63e1fbf 100644
 --- a/src/server/commands/impl/cnc.rs
@@ -3396,10 +3420,10 @@ index 3faaebd..5866205 100644
      pub fn new_packet(&self) -> PlayerListItem {
 diff --git a/src/server/commands/impl/help.rs b/src/server/commands/impl/help.rs
 new file mode 100644
-index 0000000..7fe5a76
+index 0000000..711c0fd
 --- /dev/null
 +++ b/src/server/commands/impl/help.rs
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,62 @@
 +use crate::server::commands::{argument::Argument, command::CommandMetadata, outcome::Outcome};
 +use crate::server::player::player::Player;
 +use crate::server::world::World;
@@ -3448,6 +3472,7 @@ index 0000000..7fe5a76
 +            player.send_message(line);
 +        }
 +        player.send_message("§b/ping [ms] §7Show or set added latency (0–2000 ms, 0 turns it off)");
++        player.send_message("§b/etherwarp [on|off] §7Left-click Etherwarp with AOTV");
 +        player.send_message("§b/pickaxe [old|new] §7Check or change mining mode");
 +        player.send_message("§b/resetinv §7Restore all items and reset the saved layout");
 +        player.send_message("§b/restart §7Fresh session (rejoin)  §b/stop §7Shut down server");
@@ -3462,10 +3487,11 @@ index 0000000..7fe5a76
 +    }
 +}
 diff --git a/src/server/commands/impl/mod.rs b/src/server/commands/impl/mod.rs
-index 50d7bdf..5e48f46 100644
+index 50d7bdf..928da6b 100644
 --- a/src/server/commands/impl/mod.rs
 +++ b/src/server/commands/impl/mod.rs
-@@ -1,8 +1,10 @@
+@@ -1,8 +1,11 @@
++pub mod etherwarp;
 +pub mod ping;
 +pub mod session;
 +pub mod fly;
@@ -3480,7 +3506,7 @@ index 50d7bdf..5e48f46 100644
 -pub mod p3s;
 +pub mod pickaxe;
  pub mod practice;
-@@ -10 +12,3 @@ pub mod restart_room;
+@@ -10 +13,3 @@ pub mod restart_room;
  pub(crate) mod term;
 +
 +pub mod resetinv;
@@ -3647,17 +3673,18 @@ index 0000000..2fd6ba9
 +    }
 +}
 diff --git a/src/server/commands/mod.rs b/src/server/commands/mod.rs
-index ce2c472..9d5dc06 100644
+index ce2c472..4137101 100644
 --- a/src/server/commands/mod.rs
 +++ b/src/server/commands/mod.rs
-@@ -1 +1,6 @@
+@@ -1 +1,7 @@
 +use r#impl::session::{Restart, Stop};
 +use r#impl::fly::Fly;
 +pub(crate) use r#impl::ping::Ping;
++pub(crate) use r#impl::etherwarp::Etherwarp;
 +use r#impl::help::Help;
 +use r#impl::resetinv::ResetInv;
  use crate::server::commands::argument::Argument;
-@@ -4,8 +9,7 @@ use crate::server::commands::outcome::Outcome;
+@@ -4,8 +10,7 @@ use crate::server::commands::outcome::Outcome;
  use crate::server::commands::r#impl::cnc::Cnc;
 -use crate::server::commands::r#impl::depth_strider::DepthStrider;
  use crate::server::commands::r#impl::dscore::DScore;
@@ -3669,9 +3696,10 @@ index ce2c472..9d5dc06 100644
 +use r#impl::pickaxe::Pickaxe;
 +pub use r#impl::pickaxe::PickaxeMode;
  use crate::server::commands::r#impl::practice::Practice;
-@@ -25,6 +29,12 @@ mod outcome;
+@@ -25,6 +30,13 @@ mod outcome;
  crate::command_registry! {
 +    Help,
++    Etherwarp,
 +    Ping,
 +    Restart,
 +    Stop,
@@ -3684,13 +3712,13 @@ index ce2c472..9d5dc06 100644
      Term,
 -    DepthStrider,
      DScore,
-@@ -43,2 +53,10 @@ impl Command {
+@@ -43,2 +55,10 @@ impl Command {
  
 +        if matches!(parts[0], "p3" | "boss") {
 +            crate::dungeon::p3::drill::command(player,parts[0],parts.get(1).copied().unwrap_or(""));
 +            return Ok(());
 +        }
-+        if player.p3.is_some() && !matches!(parts[0], "help" | "ping" | "pickaxe" | "resetinv" | "fly" | "restart" | "stop" | "term") {
++        if player.p3.is_some() && !matches!(parts[0], "help" | "etherwarp" | "ping" | "pickaxe" | "resetinv" | "fly" | "restart" | "stop" | "term") {
 +            player.send_message("§eP3 practice mode. Use /p3 help.");
 +            return Ok(());
 +        }
@@ -4112,7 +4140,7 @@ index 239d162..a0b54dd 100644
 +    }
  }
 diff --git a/src/server/player/packet_handling.rs b/src/server/player/packet_handling.rs
-index 877a91d..3b938ab 100644
+index 877a91d..098a897 100644
 --- a/src/server/player/packet_handling.rs
 +++ b/src/server/player/packet_handling.rs
 @@ -1 +1,2 @@
@@ -4467,7 +4495,24 @@ index 877a91d..3b938ab 100644
      fn process_with_player(&self, player: &mut Player) {
 +        if aiming_at_mort(player) { return; }
          // The Terminator fires on a left-click swing too, not just right-click - matches
-@@ -1012,2 +886,7 @@ impl ProcessPacket for CloseWindow {
+@@ -994,4 +868,14 @@ impl ProcessPacket for ArmSwing {
+         // `useTerminator`), which this item's whole shooting behavior was ported from.
+-        if let Some(ItemSlot::Filled(Item::Terminator, _)) = player.inventory.get_hotbar_slot(player.held_slot as usize) {
+-            crate::server::items::terminator::use_terminator(player);
++        match player.inventory.get_hotbar_slot(player.held_slot as usize) {
++            Some(ItemSlot::Filled(Item::Terminator, _)) => {
++                crate::server::items::terminator::use_terminator(player);
++            }
++            Some(ItemSlot::Filled(Item::AspectOfTheVoid, _)) if player.left_etherwarp => {
++                let tick = player.world_mut().tick_count;
++                if tick != 0 && player.last_block_ability_tick == tick { return; }
++                if let Err(err) = crate::server::items::use_etherwarp(player) {
++                    eprintln!("Etherwarp failed: {err}");
++                }
++            }
++            _ => {}
+         }
+@@ -1012,2 +896,7 @@ impl ProcessPacket for CloseWindow {
      fn process_with_player(&self, player: &mut Player) {
 +        if matches!(player.current_ui, UI::TerminalUI { .. }) {
 +            if self.window_id != player.window_id as u8 { return; }
@@ -4475,7 +4520,7 @@ index 877a91d..3b938ab 100644
 +            if let Some(run) = &mut player.p3 { run.cancel_terminal(); }
 +        }
          player.open_ui(UI::None)
-@@ -1096,3 +975,9 @@ impl ProcessPacket for TabComplete {
+@@ -1096,3 +985,9 @@ impl ProcessPacket for TabComplete {
  impl ProcessPacket for ClientSettings {
 -    // render distance stuff
 +    fn process_with_player(&self, player: &mut Player) {
@@ -4486,7 +4531,7 @@ index 877a91d..3b938ab 100644
 +        player.write_packet(&PacketEntityMetadata { entity_id: VarInt(player.entity_id), metadata });
 +    }
  }
-@@ -1136,2 +1021,6 @@ impl ProcessPacket for CustomPayload {
+@@ -1136,2 +1031,6 @@ impl ProcessPacket for CustomPayload {
      }
 -}
 \ No newline at end of file
@@ -7036,7 +7081,7 @@ index d5a57b1..6fe9d16 100644
 +    assert!(old_room_blocks(&Chunk::new(), -4, -7).is_empty());
 +}
 diff --git a/src/server/player/player.rs b/src/server/player/player.rs
-index 8eec5e5..28e9288 100644
+index 8eec5e5..2559adb 100644
 --- a/src/server/player/player.rs
 +++ b/src/server/player/player.rs
 @@ -17,13 +17,8 @@ use crate::server::world::World;
@@ -7054,7 +7099,11 @@ index 8eec5e5..28e9288 100644
  
 -// add uuid
  #[derive(Debug, Clone)]
-@@ -71,3 +66,6 @@ pub struct Player {
+@@ -64,2 +59,3 @@ pub struct Player {
+ 
++    pub left_etherwarp: bool,
+     pub is_sneaking: bool,
+@@ -71,3 +67,6 @@ pub struct Player {
      pub current_ui: UI,
 -    // pub current_ui: UI,
 +    pub ping_ms: u16,
@@ -7062,7 +7111,7 @@ index 8eec5e5..28e9288 100644
 +    pub(crate) boss_flight: bool,
 +    pub p3: Option<crate::dungeon::p3::drill::Run>,
      pub current_terminal: Option<Terminal>,
-@@ -97,13 +95,3 @@ pub struct Player {
+@@ -97,13 +96,3 @@ pub struct Player {
  
 -    /// World tick of the last `PlayerBlockPlacement` packet that fired a right-click ability
 -    /// (Etherwarp/Instant Transmission, Ender Pearl, Wither Impact, ...) while a block was within
@@ -7077,12 +7126,12 @@ index 8eec5e5..28e9288 100644
 -    /// two-packets-per-click quirk for `UseEntity`), just for this different packet type.
 +    /// Deduplicate the targeted placement and air-use packets sent by one click.
      pub last_block_ability_tick: u64,
-@@ -111,3 +99,3 @@ pub struct Player {
+@@ -111,3 +100,3 @@ pub struct Player {
      // Lava bounce tracking
 -    pub in_lava: bool,
 +    pub chest_boost_tick: u64,
      pub lava_bounce_last_tick: u64,
-@@ -124,8 +112,2 @@ pub struct Player {
+@@ -124,8 +113,2 @@ pub struct Player {
  
 -    // Wither key tracking (stored on player but not in inventory) - consumed on opening a Wither Door
 -    pub has_wither_key: bool,
@@ -7091,12 +7140,12 @@ index 8eec5e5..28e9288 100644
 -    pub has_blood_key: bool,
 -
      // Track when player first entered the dungeon (for simplified scoreboard)
-@@ -134,3 +116,3 @@ pub struct Player {
+@@ -134,3 +117,3 @@ pub struct Player {
      /// Whether the "Undersized party!" head in the CNC menu has already been clicked this menu
 -    /// session - it's single-use per opening, reset to `false` each time `/cnc` (re)opens the
 +    /// session - it's single-use per opening, reset to `false` each time `/newrun` (re)opens the
      /// menu (see `Cnc::run`), not per-player-lifetime.
-@@ -143,12 +125,5 @@ pub struct Player {
+@@ -143,12 +126,5 @@ pub struct Player {
  
 -    /// Chunk coordinates still owed to this player from their last `sync_player_view` call
 -    /// (initial join, or a full dungeon resync), nearest-first, drained a handful per tick by
@@ -7112,12 +7161,13 @@ index 8eec5e5..28e9288 100644
 +    pub(crate) p3_preview: std::collections::HashSet<(i32, i32, i32)>,
 +    /// Remaining nonempty terrain from the initial join, nearest first.
      pub pending_chunk_sync: Vec<(i32, i32)>,
-@@ -274,2 +249,4 @@ impl Player {
+@@ -274,2 +250,5 @@ impl Player {
              network_tx: server.network_tx.clone(),
 +            ping_ms: crate::server::commands::Ping::load(&profile.username),
++            left_etherwarp: crate::server::commands::Etherwarp::load(&profile.username),
 +            pickaxe_mode: crate::server::commands::PickaxeMode::load(&profile.username),
              profile,
-@@ -282,11 +259,2 @@ impl Player {
+@@ -282,11 +261,2 @@ impl Player {
              pitch,
 -            // Must match `position`/`yaw`/`pitch` above, not a hardcoded zero: main.rs's
 -            // per-tick view-diff compares `position` against `last_position` to compute which
@@ -7129,36 +7179,36 @@ index 8eec5e5..28e9288 100644
 -            // CREATE_TEAM + SpawnPlayer sequence to the same client, which is what was causing
 -            // broken rendering/interaction (not just occasional invisibility).
              last_position: position,
-@@ -305,2 +273,4 @@ impl Player {
+@@ -305,2 +275,4 @@ impl Player {
              current_ui: UI::None,
 +            boss_flight: false,
 +            p3: None,
              current_terminal: None,
-@@ -320,3 +290,3 @@ impl Player {
+@@ -320,3 +292,3 @@ impl Player {
              // Lava bounce tracking
 -            in_lava: false,
 +            chest_boost_tick: 0,
              lava_bounce_last_tick: 0,
-@@ -330,4 +300,2 @@ impl Player {
+@@ -330,4 +302,2 @@ impl Player {
              has_redstone_key: false,
 -            has_wither_key: false,
 -            has_blood_key: false,
              
-@@ -339,2 +307,4 @@ impl Player {
+@@ -339,2 +309,4 @@ impl Player {
  
 +            last_mort_tick: None,
 +            p3_preview: Default::default(),
              pending_chunk_sync: Vec::new(),
-@@ -384,3 +354,2 @@ impl Player {
+@@ -384,3 +356,2 @@ impl Player {
  
 -        // self.last_position = self.position;
          self.position = DVec3::new(x, y, z);
-@@ -390,4 +359,2 @@ impl Player {
+@@ -390,4 +361,2 @@ impl Player {
  
 -        // Check for lava bounce
 -        // self.check_lava_bounce();
      }
-@@ -402,26 +369,3 @@ impl Player {
+@@ -402,26 +371,3 @@ impl Player {
      ///
 -    /// Deliberately does *not* touch `last_position` here. `main.rs`'s per-tick loop computes
 -    /// which chunks are newly in view by diffing `position` against `last_position` (see
@@ -7186,7 +7236,7 @@ index 8eec5e5..28e9288 100644
 -    /// packed into one tick.
 +    /// Keep last_position until tick end to prioritize queued terrain after a warp.
      pub fn server_teleport(&mut self, pos: DVec3, yaw: f32, pitch: f32, flags: u8) {
-@@ -511,51 +455,2 @@ impl Player {
+@@ -511,51 +457,2 @@ impl Player {
  
 -    // /// Check for lava bounce when player enters lava
 -    // fn check_lava_bounce(&mut self) {
@@ -7238,7 +7288,7 @@ index 8eec5e5..28e9288 100644
 -    // }
 -    
      pub fn collision_aabb(&self) -> AABB {
-@@ -747,13 +642,8 @@ impl Player {
+@@ -747,13 +644,8 @@ impl Player {
      pub fn open_ui(&mut self, ui: UI) {
 +        let returned = self.current_ui == UI::Inventory && ui != UI::Inventory
 +            && self.inventory.return_cursor();
@@ -8626,4 +8676,134 @@ index 0000000..350a34b
 +        safe_spawn(&world, 0, spot, MobBaseKind::Enderman, None),
 +        Some(spot)
 +    );
++}
+diff --git a/src/server/commands/impl/etherwarp.rs b/src/server/commands/impl/etherwarp.rs
+new file mode 100644
+index 0000000..3eeb6a7
+--- /dev/null
++++ b/src/server/commands/impl/etherwarp.rs
+@@ -0,0 +1,124 @@
++use crate::server::commands::{
++    argument::Argument, command::CommandMetadata, outcome::Outcome, PickaxeMode,
++};
++use crate::server::player::player::Player;
++use crate::server::world::World;
++use std::{fs, path::PathBuf};
++
++pub struct Etherwarp;
++
++impl Etherwarp {
++    fn path(username: &str) -> PathBuf {
++        PickaxeMode::preference_path(username, "etherwarp", "txt")
++    }
++
++    pub(crate) fn load(username: &str) -> bool {
++        fs::read_to_string(Self::path(username)).is_ok_and(|s| s.trim() == "on")
++    }
++}
++
++impl CommandMetadata for Etherwarp {
++    const NAME: &'static str = "etherwarp";
++
++    fn run(_: &mut World, player: &mut Player, args: &[&str]) -> anyhow::Result<Outcome> {
++        match args {
++            [] => {}
++            [value @ ("on" | "off")] => {
++                player.left_etherwarp = *value == "on";
++                let path = Self::path(&player.profile.username);
++                if let Err(err) =
++                    fs::create_dir_all(path.parent().unwrap()).and_then(|_| fs::write(&path, value))
++                {
++                    eprintln!("Could not save Etherwarp preference: {err}");
++                    player.send_message("§eSetting changed for this session only.");
++                }
++            }
++            _ => {
++                player.send_message("§eUse /etherwarp on or /etherwarp off.");
++                return Ok(Outcome::Success);
++            }
++        }
++        let state = if player.left_etherwarp {
++            "§aON"
++        } else {
++            "§cOFF"
++        };
++        player.send_message(&format!("§bAOTV left-click Etherwarp §7• {state}"));
++        Ok(Outcome::Success)
++    }
++
++    fn arguments(_: &mut World, _: &mut Player) -> Vec<Argument> {
++        vec![Argument::new(
++            "mode",
++            false,
++            vec!["on".into(), "off".into()],
++        )]
++    }
++}
++
++#[test]
++fn left_click_is_opt_in_and_respects_restrictions() {
++    use crate::dungeon::{
++        dungeon::Dungeon,
++        room::{
++            room::{Room, RoomSegment},
++            room_data::{RoomData, RoomType},
++        },
++    };
++    use crate::net::{packets::packet::ProcessPacket, protocol::play::serverbound::ArmSwing};
++    use crate::server::{
++        block::blocks::Blocks,
++        commands::Command,
++        items::Item,
++        player::{inventory::ItemSlot, player::GameProfile},
++        server::Server,
++        utils::dvec3::DVec3,
++    };
++    let room = Room::new(
++        vec![RoomSegment {
++            x: 0,
++            z: 0,
++            neighbours: [None; 4],
++        }],
++        &[],
++        RoomData::dummy(),
++    );
++    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
++    let mut s = Server::initialize_with_dungeon(
++        tx,
++        Dungeon::from_layout(vec![], vec![room]).unwrap(),
++        Default::default(),
++        Default::default(),
++    );
++    s.world.server = &mut s;
++    s.dungeon.server = &mut s;
++    let username = "EtherTest";
++    let _ = fs::remove_file(Etherwarp::path(username));
++    let profile = GameProfile {
++        uuid: uuid::Uuid::nil(),
++        username: username.into(),
++        properties: Default::default(),
++    };
++    let start = DVec3::new(-185.5, 70., -195.5);
++    let mut p = Player::new(&mut s, 1, profile, start, 0., 0.);
++    p.inventory.items[36] = ItemSlot::Filled(Item::AspectOfTheVoid, 1);
++    s.world.set_block_at(Blocks::Bedrock, -186, 71, -175);
++    ArmSwing.process_with_player(&mut p);
++    assert_eq!(p.position, start);
++    Command::handle("etherwarp on", &mut s.world, &mut p).unwrap();
++    assert!(Etherwarp::load(username));
++    s.p3_mode = true;
++    ArmSwing.process_with_player(&mut p);
++    assert_eq!(p.position, start);
++    s.p3_mode = false;
++    s.dungeon.rooms[0].room_data.room_type = RoomType::Trap;
++    ArmSwing.process_with_player(&mut p);
++    assert_eq!(p.position, start);
++    s.dungeon.rooms[0].room_data.room_type = RoomType::Normal;
++    ArmSwing.process_with_player(&mut p);
++    assert_eq!(p.position, DVec3::new(-185.5, 72.05, -174.5));
++    assert!(!p.is_sneaking);
++    Command::handle("etherwarp off", &mut s.world, &mut p).unwrap();
++    assert!(!Etherwarp::load(username));
++    fs::remove_file(Etherwarp::path(username)).unwrap();
 +}

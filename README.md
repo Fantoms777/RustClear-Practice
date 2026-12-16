@@ -82,6 +82,7 @@ Start at `100 116 40` facing +Z. Finish every terminal, both levers and the devi
 
 - **Simulated ping** works in every mode. Use `/ping` to check the setting, `/ping 87` to add 87 ms of round-trip delay, or `/ping 0` to turn it off. Any whole number from 0 to 2000 works. The server saves it locally per username and splits the delay evenly between incoming and outgoing traffic. Normal tick timing still applies.
 - **Inventory** saves locally per username. `/resetinv` restores the full kit and resets the layout.
+- **AOTV** keeps its usual right-click controls. Use `/etherwarp on` to Etherwarp with left-click without sneaking, `/etherwarp off` to disable it, or `/etherwarp` to check. This defaults to off and saves locally per username.
 - **Mining** uses `/pickaxe new` for temporary openings and `/pickaxe old` for instant restoration. Up to 20 blocks stay open for 10 seconds. Protected blocks stay intact. Crushers remain stationary.
 - **Appearance** keeps your username and uses a shared featured skin and cape. The server checks Mojang at startup using curl and falls back to the offline appearance if unavailable.
 
