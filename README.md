@@ -69,7 +69,7 @@ Explore the four arenas and practice P3 mechanics. Full boss fights are outside 
 
 Try `/p3 s2`, then `/p3 t5`. Open the terminal and click the button on the active row when its moving pane turns green. A miss pauses the slider. Terminal times start when you open the board. Section times start on the first interaction.
 
-Start at `100 116 40` facing +Z. Finish every terminal, both levers and the device in any order. The gate disappears five seconds later. Use Superboom on the gate during the countdown to open it immediately. Walk through to continue.
+Start at `100 116 40` facing +Z. Finish every terminal, both levers and the device in any order. In S1–S3, the gate opens after five seconds or immediately if you use Superboom during the countdown. In S4, the gold door opens as soon as you finish the last objective and stays open for the rest of the run.
 
 | Device | How to finish |
 | --- | --- |

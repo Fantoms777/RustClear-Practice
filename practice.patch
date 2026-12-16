@@ -4824,10 +4824,10 @@ index bb04ccd..9ef72e1 100644
 \ No newline at end of file
 diff --git a/src/dungeon/p3/drill.rs b/src/dungeon/p3/drill.rs
 new file mode 100644
-index 0000000..5efe98b
+index 0000000..4333cd0
 --- /dev/null
 +++ b/src/dungeon/p3/drill.rs
-@@ -0,0 +1,1501 @@
+@@ -0,0 +1,1504 @@
 +//! Solo drills in the captured arena. All changing blocks are per-player previews.
 +use crate::net::protocol::play::clientbound::{BlockChange, PlayerAbilities};
 +use crate::server::{
@@ -5321,7 +5321,11 @@ index 0000000..5efe98b
 +                (t - self.split.unwrap()) as f32 / 20.
 +            ));
 +            if !self.device_only {
-+                self.gate_at = Some(t + 100);
++                if self.sec == GOLD_GATE {
++                    self.open_gate(p);
++                } else {
++                    self.gate_at = Some(t + 100);
++                }
 +            }
 +            if !self.all || self.sec == 3 {
 +                self.finish = Some(t);
@@ -5333,9 +5337,10 @@ index 0000000..5efe98b
 +        }
 +    }
 +    fn open_gate(&mut self, p: &mut Player) {
-+        if self.gate_at.take().is_none() {
++        if self.opened & (1 << self.sec) != 0 || self.done != mask(self.sec) {
 +            return;
 +        }
++        self.gate_at = None;
 +        show_gate(p, self.sec, true);
 +        self.opened |= 1 << self.sec;
 +        if self.all && self.sec < 3 {
@@ -5371,17 +5376,7 @@ index 0000000..5efe98b
 +    }
 +    fn press(&mut self, p: &mut Player, q: Pos) -> bool {
 +        if in_gate(GOLD_GATE, q) {
-+            if self.opened & (1 << GOLD_GATE) != 0 {
-+                return true;
-+            }
-+            // Let mining continue even during the five-second countdown.
-+            use crate::server::{items::Item, player::inventory::ItemSlot};
-+            if matches!(
-+                p.inventory.get_hotbar_slot(p.held_slot as usize),
-+                Some(ItemSlot::Filled(Item::DiamondPickaxe | Item::GoldenAxe, _))
-+            ) {
-+                return false;
-+            }
++            return self.opened & (1 << GOLD_GATE) != 0;
 +        }
 +        if self.gate_at.is_some() && in_gate(self.sec, q) {
 +            use crate::server::{items::Item, player::inventory::ItemSlot};
@@ -6084,11 +6079,15 @@ index 0000000..5efe98b
 +            s.world.tick_count += 199;
 +            s.world.tick().unwrap();
 +            assert_eq!(s.world.get_block_at(54, 116, 54), Blocks::GoldBlock);
-+            p.p3.as_mut().unwrap().gate_at = Some(p.ticks_existed + 100);
 +            dig(&mut p, door);
 +            assert_eq!(s.world.get_block_at(54, 116, 54), Blocks::Air);
-+            p.ticks_existed += 100;
-+            tick(&mut p);
++            let mut run = p.p3.take().unwrap();
++            for i in (0..=run.device()).rev() {
++                assert_eq!(run.opened, 0);
++                run.mark(&mut p, i);
++            }
++            assert!(run.gate_at.is_none());
++            p.p3 = Some(run);
 +            assert_eq!(p.p3.as_ref().unwrap().opened, 1 << GOLD_GATE);
 +            s.world.tick_count += 199;
 +            s.world.tick().unwrap();
@@ -6272,12 +6271,16 @@ index 0000000..5efe98b
 +                    }
 +                }
 +            }
-+            assert_eq!(p.p3.as_ref().unwrap().gate_at, Some(p.ticks_existed + 100));
-+            p.ticks_existed += 99;
-+            tick(&mut p);
-+            assert_eq!(p.p3.as_ref().unwrap().sec, sec);
-+            p.ticks_existed += 1;
-+            tick(&mut p);
++            if sec == GOLD_GATE {
++                assert!(p.p3.as_ref().unwrap().gate_at.is_none());
++            } else {
++                assert_eq!(p.p3.as_ref().unwrap().gate_at, Some(p.ticks_existed + 100));
++                p.ticks_existed += 99;
++                tick(&mut p);
++                assert_eq!(p.p3.as_ref().unwrap().sec, sec);
++                p.ticks_existed += 1;
++                tick(&mut p);
++            }
 +            assert_eq!(p.p3.as_ref().unwrap().opened, (1 << (sec + 1)) - 1);
 +            assert_eq!(
 +                p.position,
