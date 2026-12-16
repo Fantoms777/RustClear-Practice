@@ -1217,14 +1217,9 @@ index 72aacc1..d49df81 100644
 -use crate::net::var_int::VarInt;
  use anyhow::Result;
 diff --git a/src/server/items/etherwarp.rs b/src/server/items/etherwarp.rs
-index 40d6663..22f065a 100644
+index 40d6663..90b6ded 100644
 --- a/src/server/items/etherwarp.rs
 +++ b/src/server/items/etherwarp.rs
-@@ -27,3 +27,3 @@ pub fn handle_ether_warp(
-     let mut start_pos = player.position.clone();
--    start_pos.y += 1.54; // assume always sneaking
-+    start_pos.y += if player.is_sneaking { 1.54 } else { 1.62 };
- 
 @@ -51,2 +51,3 @@ pub fn handle_ether_warp(
      if let EtherResult::Valid(x, y, z) = traverse_voxels(world, start_pos, end_pos) {
 +        if super::teleport_restricted(player, x as f64 + 0.5, z as f64 + 0.5) { return Ok(()); }
@@ -2561,7 +2556,7 @@ index 5a28ff5..81f1464 100644
 +
  
 diff --git a/src/server/items/mod.rs b/src/server/items/mod.rs
-index 9bfb8ef..9ebc91a 100644
+index 9bfb8ef..afc1539 100644
 --- a/src/server/items/mod.rs
 +++ b/src/server/items/mod.rs
 @@ -10,3 +10,2 @@ use std::collections::HashMap;
@@ -2573,7 +2568,7 @@ index 9bfb8ef..9ebc91a 100644
 -
 -/// List of items available to be used
  #[derive(Copy, Debug, Clone, PartialEq)]
-@@ -44,2 +41,44 @@ pub enum Item {
+@@ -44,2 +41,37 @@ pub enum Item {
  
 +fn movement_room(player: &Player, x: f64, z: f64) -> Option<crate::dungeon::room::room_data::RoomType> {
 +    use crate::dungeon::room::room_data::RoomType;
@@ -2610,15 +2605,8 @@ index 9bfb8ef..9ebc91a 100644
 +    let _ = player.server_mut().dungeon.superboom_at(target, radius);
 +}
 +
-+pub(crate) fn use_etherwarp(player: &mut Player) -> anyhow::Result<()> {
-+    if teleport_restricted(player, player.position.x, player.position.z) {
-+        return Ok(());
-+    }
-+    handle_ether_warp(player, &player.server_mut().world)
-+}
-+
  impl Item {
-@@ -47,159 +86,40 @@ impl Item {
+@@ -47,159 +79,43 @@ impl Item {
      pub fn on_right_click(&self, player: &mut Player) -> anyhow::Result<()> {
 +        let pos = player.position;
          match self {
@@ -2639,13 +2627,15 @@ index 9bfb8ef..9ebc91a 100644
 -                let server = &player.server_mut();
 -                let world = &server.world;
 -
++                if teleport_restricted(player, pos.x, pos.z) {
++                    return Ok(());
++                }
++                let server = player.server_mut();
                  if player.is_sneaking {
 -                    handle_ether_warp(player, world)?; // Etherwarp with DDA algorithm
--                } else {
++                    handle_ether_warp(player, &server.world)?;
+                 } else {
 -                    handle_teleport(player, &server.network_tx)?; // Ether transmission
-+                    use_etherwarp(player)?;
-+                } else if !teleport_restricted(player, pos.x, pos.z) {
-+                    let server = player.server_mut();
 +                    handle_teleport(player, &server.network_tx)?;
                  }
              }
@@ -2801,7 +2791,7 @@ index 9bfb8ef..9ebc91a 100644
 +                superboom(player, target);
 +                self.restore_stack(player, 64);
              }
-@@ -210,2 +130,8 @@ impl Item {
+@@ -210,2 +126,8 @@ impl Item {
  
 +    fn restore_stack(&self, player: &mut Player, count: u8) {
 +        let slot = player.held_slot as usize + 36;
@@ -3765,7 +3755,7 @@ index 84562e4..cc1d123 100644
 +                    player.sync_inventory();
                  }
 diff --git a/src/server/player/inventory.rs b/src/server/player/inventory.rs
-index 239d162..a0b54dd 100644
+index 239d162..3c4e265 100644
 --- a/src/server/player/inventory.rs
 +++ b/src/server/player/inventory.rs
 @@ -1,3 +1,6 @@
@@ -3782,7 +3772,21 @@ index 239d162..a0b54dd 100644
 -#[derive(Default, Debug, Clone)]
 +#[derive(Default, Debug, Clone, PartialEq)]
  pub enum ItemSlot {
-@@ -25,4 +28,22 @@ impl ItemSlot {
+@@ -14,2 +17,13 @@ pub enum ItemSlot {
+ impl ItemSlot {
++    // The local Forge client intercepts attacks only on a server-marked AOTV.
++    pub(crate) fn client_stack(&self, shortcut: bool) -> Option<ItemStack> {
++        let mut stack = self.get_item_stack()?;
++        if shortcut && matches!(self, Self::Filled(Item::AspectOfTheVoid, _)) {
++            if let Some(tag) = &mut stack.tag_compound {
++                tag.nodes.insert("RustClearEtherwarp".into(), crate::server::utils::nbt::nbt::NBTNode::Byte(1));
++            }
++        }
++        Some(stack)
++    }
++
+     pub fn get_item_stack(&self) -> Option<ItemStack> {
+@@ -25,4 +39,22 @@ impl ItemSlot {
  
 -// this is currently a prototype/example idk
 -// im not sure how i want to handle items
@@ -3807,26 +3811,26 @@ index 239d162..a0b54dd 100644
 +const MOVABLE: std::ops::Range<usize> = 9..44;
 +
  #[derive(Debug)]
-@@ -32,2 +53,3 @@ pub struct Inventory {
+@@ -32,2 +64,3 @@ pub struct Inventory {
      pub(crate) dragged_item: ItemSlot,
 +    origin: Option<usize>,
  }
-@@ -39,3 +61,3 @@ impl Inventory {
+@@ -39,3 +72,3 @@ impl Inventory {
          const EMPTY: ItemSlot = ItemSlot::Empty;
 -        Inventory { items: [EMPTY; 45], dragged_item: EMPTY  }
 +        Inventory { items: [EMPTY; 45], dragged_item: EMPTY, origin: None }
      }
-@@ -61,3 +83,3 @@ impl Inventory {
+@@ -61,3 +94,3 @@ impl Inventory {
  
 -    /// Places `item` in the first empty main-inventory/hotbar slot (9..45, skipping crafting and
 +    /// Places `item` in the first empty main-inventory/hotbar slot (9..44, skipping crafting and
      /// armor slots 0..9). Returns `false` if the inventory is completely full. Caller is
-@@ -65,3 +87,3 @@ impl Inventory {
+@@ -65,3 +98,3 @@ impl Inventory {
      pub fn add_item(&mut self, item: Item, count: u8) -> bool {
 -        if let Some(slot) = self.items[9..45].iter().position(|s| matches!(s, ItemSlot::Empty)) {
 +        if let Some(slot) = self.items[MOVABLE].iter().position(|s| matches!(s, ItemSlot::Empty)) {
              self.items[9 + slot] = ItemSlot::Filled(item, count);
-@@ -72,138 +94,110 @@ impl Inventory {
+@@ -72,138 +105,99 @@ impl Inventory {
      }
 -    
 -    pub fn click_slot(
@@ -3895,6 +3899,14 @@ index 239d162..a0b54dd 100644
 +                inv.items[slot] = ItemSlot::Filled(item, count);
 +            } else {
 +                missing.push((item, count, default));
++            }
++        }
++        // Keep valid placements even when an older layout lacks a newly added item.
++        for (item, count, default) in missing {
++            if matches!(inv.items[default], ItemSlot::Empty) {
++                inv.items[default] = ItemSlot::Filled(item, count);
++            } else {
++                assert!(inv.add_item(item, count), "practice kit exceeds inventory capacity");
              }
 -            ClickMode::ShiftClick => {
 -                let slot = packet.slot_id as usize;
@@ -3919,14 +3931,6 @@ index 239d162..a0b54dd 100644
 -                            break;
 -                        }
 -                    }
-+        }
-+        // Keep valid placements even when an older layout lacks a newly added item.
-+        for (item, count, default) in missing {
-+            if matches!(inv.items[default], ItemSlot::Empty) {
-+                inv.items[default] = ItemSlot::Filled(item, count);
-+            } else {
-+                assert!(inv.add_item(item, count), "practice kit exceeds inventory capacity");
-+            }
 +        }
 +        inv
 +    }
@@ -4005,12 +4009,12 @@ index 239d162..a0b54dd 100644
 +                if self.origin.is_none() {
 +                    if matches!(self.items[slot], ItemSlot::Empty) { return false; }
 +                    self.origin = Some(slot);
-+                }
+                 }
 +                std::mem::swap(&mut self.items[slot], &mut self.dragged_item);
 +                if matches!(self.dragged_item, ItemSlot::Empty) {
 +                    self.origin = None;
 +                    return true;
-                 }
++                }
 +                false
              }
 -            ClickMode::MiddleClick => {
@@ -4051,24 +4055,24 @@ index 239d162..a0b54dd 100644
 -            ClickMode::Drag => {}
 -            ClickMode::DoubleClick => {}
 +            _ => false,
-+        }
-+    }
-+}
-+
+         }
+-        false
+     }
+@@ -211,4 +205,82 @@ impl Inventory {
+ 
+-fn is_valid_range(index: usize) -> bool {
+-    index >= 9 && index <= 43
 +impl Player {
 +    pub fn save_layout(&mut self) -> bool {
 +        if let Err(err) = self.inventory.save(&self.profile.username) {
 +            eprintln!("Could not save inventory: {err}");
 +            self.send_message("§eInventory changed for this session only. Could not save layout.");
 +            return false;
-         }
--        false
++        }
 +        true
-     }
-@@ -211,4 +205,71 @@ impl Inventory {
- 
--fn is_valid_range(index: usize) -> bool {
--    index >= 9 && index <= 43
++    }
++}
++
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
@@ -4140,7 +4144,7 @@ index 239d162..a0b54dd 100644
 +    }
  }
 diff --git a/src/server/player/packet_handling.rs b/src/server/player/packet_handling.rs
-index 877a91d..098a897 100644
+index 877a91d..3b938ab 100644
 --- a/src/server/player/packet_handling.rs
 +++ b/src/server/player/packet_handling.rs
 @@ -1 +1,2 @@
@@ -4495,24 +4499,7 @@ index 877a91d..098a897 100644
      fn process_with_player(&self, player: &mut Player) {
 +        if aiming_at_mort(player) { return; }
          // The Terminator fires on a left-click swing too, not just right-click - matches
-@@ -994,4 +868,14 @@ impl ProcessPacket for ArmSwing {
-         // `useTerminator`), which this item's whole shooting behavior was ported from.
--        if let Some(ItemSlot::Filled(Item::Terminator, _)) = player.inventory.get_hotbar_slot(player.held_slot as usize) {
--            crate::server::items::terminator::use_terminator(player);
-+        match player.inventory.get_hotbar_slot(player.held_slot as usize) {
-+            Some(ItemSlot::Filled(Item::Terminator, _)) => {
-+                crate::server::items::terminator::use_terminator(player);
-+            }
-+            Some(ItemSlot::Filled(Item::AspectOfTheVoid, _)) if player.left_etherwarp => {
-+                let tick = player.world_mut().tick_count;
-+                if tick != 0 && player.last_block_ability_tick == tick { return; }
-+                if let Err(err) = crate::server::items::use_etherwarp(player) {
-+                    eprintln!("Etherwarp failed: {err}");
-+                }
-+            }
-+            _ => {}
-         }
-@@ -1012,2 +896,7 @@ impl ProcessPacket for CloseWindow {
+@@ -1012,2 +886,7 @@ impl ProcessPacket for CloseWindow {
      fn process_with_player(&self, player: &mut Player) {
 +        if matches!(player.current_ui, UI::TerminalUI { .. }) {
 +            if self.window_id != player.window_id as u8 { return; }
@@ -4520,7 +4507,7 @@ index 877a91d..098a897 100644
 +            if let Some(run) = &mut player.p3 { run.cancel_terminal(); }
 +        }
          player.open_ui(UI::None)
-@@ -1096,3 +985,9 @@ impl ProcessPacket for TabComplete {
+@@ -1096,3 +975,9 @@ impl ProcessPacket for TabComplete {
  impl ProcessPacket for ClientSettings {
 -    // render distance stuff
 +    fn process_with_player(&self, player: &mut Player) {
@@ -4531,7 +4518,7 @@ index 877a91d..098a897 100644
 +        player.write_packet(&PacketEntityMetadata { entity_id: VarInt(player.entity_id), metadata });
 +    }
  }
-@@ -1136,2 +1031,6 @@ impl ProcessPacket for CustomPayload {
+@@ -1136,2 +1021,6 @@ impl ProcessPacket for CustomPayload {
      }
 -}
 \ No newline at end of file
@@ -7081,7 +7068,7 @@ index d5a57b1..6fe9d16 100644
 +    assert!(old_room_blocks(&Chunk::new(), -4, -7).is_empty());
 +}
 diff --git a/src/server/player/player.rs b/src/server/player/player.rs
-index 8eec5e5..2559adb 100644
+index 8eec5e5..07d0ca4 100644
 --- a/src/server/player/player.rs
 +++ b/src/server/player/player.rs
 @@ -17,13 +17,8 @@ use crate::server::world::World;
@@ -7307,6 +7294,16 @@ index 8eec5e5..2559adb 100644
 +            self.save_layout();
 +            self.sync_inventory();
          }
+@@ -780,3 +672,3 @@ impl Player {
+         for item in &self.inventory.items {
+-            inv_items.push(item.get_item_stack())
++            inv_items.push(item.client_stack(self.left_etherwarp))
+         }
+@@ -801,3 +693,3 @@ impl Player {
+                 slot: 0,
+-                item_stack: self.inventory.dragged_item.get_item_stack(),
++                item_stack: self.inventory.dragged_item.client_stack(self.left_etherwarp),
+             })
 diff --git a/src/server/server.rs b/src/server/server.rs
 index 535152d..db8c004 100644
 --- a/src/server/server.rs
@@ -8679,10 +8676,10 @@ index 0000000..350a34b
 +}
 diff --git a/src/server/commands/impl/etherwarp.rs b/src/server/commands/impl/etherwarp.rs
 new file mode 100644
-index 0000000..3eeb6a7
+index 0000000..b635b1e
 --- /dev/null
 +++ b/src/server/commands/impl/etherwarp.rs
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,161 @@
 +use crate::server::commands::{
 +    argument::Argument, command::CommandMetadata, outcome::Outcome, PickaxeMode,
 +};
@@ -8710,6 +8707,7 @@ index 0000000..3eeb6a7
 +            [] => {}
 +            [value @ ("on" | "off")] => {
 +                player.left_etherwarp = *value == "on";
++                player.sync_inventory();
 +                let path = Self::path(&player.profile.username);
 +                if let Err(err) =
 +                    fs::create_dir_all(path.parent().unwrap()).and_then(|_| fs::write(&path, value))
@@ -8750,7 +8748,13 @@ index 0000000..3eeb6a7
 +            room_data::{RoomData, RoomType},
 +        },
 +    };
-+    use crate::net::{packets::packet::ProcessPacket, protocol::play::serverbound::ArmSwing};
++    use crate::net::{
++        packets::packet::ProcessPacket,
++        protocol::play::serverbound::{
++            ArmSwing, PlayerAction, PlayerActionType, PlayerBlockPlacement,
++        },
++        var_int::VarInt,
++    };
 +    use crate::server::{
 +        block::blocks::Blocks,
 +        commands::Command,
@@ -8792,18 +8796,48 @@ index 0000000..3eeb6a7
 +    assert_eq!(p.position, start);
 +    Command::handle("etherwarp on", &mut s.world, &mut p).unwrap();
 +    assert!(Etherwarp::load(username));
-+    s.p3_mode = true;
++    let marked = |slot: &ItemSlot, enabled| {
++        slot.client_stack(enabled)
++            .unwrap()
++            .tag_compound
++            .is_some_and(|tag| tag.nodes.contains_key("RustClearEtherwarp"))
++    };
++    assert!(marked(&p.inventory.items[36], p.left_etherwarp));
++    assert!(!marked(&ItemSlot::Filled(Item::Hyperion, 1), true));
 +    ArmSwing.process_with_player(&mut p);
++    assert_eq!(p.position, start);
++    let action = |action| PlayerAction {
++        entity_id: VarInt(1),
++        action,
++        data: VarInt(0),
++    };
++    let click = |p: &mut Player| {
++        p.world_mut().tick_count += 1;
++        action(PlayerActionType::StartSneaking).process_with_player(p);
++        PlayerBlockPlacement {
++            position: crate::server::block::block_position::BlockPos::new(-1, -1, -1),
++            placed_direction: -1,
++            item_stack: None,
++            facing_x: 0,
++            facing_y: 0,
++            facing_z: 0,
++        }
++        .process_with_player(p);
++        action(PlayerActionType::StopSneaking).process_with_player(p);
++    };
++    s.p3_mode = true;
++    click(&mut p);
 +    assert_eq!(p.position, start);
 +    s.p3_mode = false;
 +    s.dungeon.rooms[0].room_data.room_type = RoomType::Trap;
-+    ArmSwing.process_with_player(&mut p);
++    click(&mut p);
 +    assert_eq!(p.position, start);
 +    s.dungeon.rooms[0].room_data.room_type = RoomType::Normal;
-+    ArmSwing.process_with_player(&mut p);
++    click(&mut p);
 +    assert_eq!(p.position, DVec3::new(-185.5, 72.05, -174.5));
 +    assert!(!p.is_sneaking);
 +    Command::handle("etherwarp off", &mut s.world, &mut p).unwrap();
 +    assert!(!Etherwarp::load(username));
++    assert!(!marked(&p.inventory.items[36], p.left_etherwarp));
 +    fs::remove_file(Etherwarp::path(username)).unwrap();
 +}
