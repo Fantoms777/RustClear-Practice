@@ -4824,10 +4824,10 @@ index bb04ccd..9ef72e1 100644
 \ No newline at end of file
 diff --git a/src/dungeon/p3/drill.rs b/src/dungeon/p3/drill.rs
 new file mode 100644
-index 0000000..fe7b2e7
+index 0000000..5efe98b
 --- /dev/null
 +++ b/src/dungeon/p3/drill.rs
-@@ -0,0 +1,1441 @@
+@@ -0,0 +1,1501 @@
 +//! Solo drills in the captured arena. All changing blocks are per-player previews.
 +use crate::net::protocol::play::clientbound::{BlockChange, PlayerAbilities};
 +use crate::server::{
@@ -4926,6 +4926,28 @@ index 0000000..fe7b2e7
 +    let ((a, b, c), (u, v, w)) = GATES[sec];
 +    (a..=u).contains(&x) && (b..=v).contains(&y) && (c..=w).contains(&z)
 +}
++const GOLD_GATE: usize = 3;
++
++// Mining restores world blocks, but an opened gate is a per-player overlay.
++// Reapply it only when the chunk containing the gold panel receives updates.
++pub(crate) fn sync_open_gold_gate(p: &mut Player) {
++    if !p
++        .p3
++        .as_ref()
++        .is_some_and(|r| r.opened & (1 << GOLD_GATE) != 0)
++    {
++        return;
++    }
++    let ((x, _, z), _) = GATES[GOLD_GATE];
++    if p.world_mut()
++        .chunk_grid
++        .get_chunk(x >> 4, z >> 4)
++        .is_some_and(|chunk| !chunk.packet_buffer.buffer.is_empty())
++    {
++        show_gate(p, GOLD_GATE, true);
++    }
++}
++
 +fn show_gate(p: &mut Player, sec: usize, open: bool) {
 +    let ((a, b, c), (u, v, w)) = GATES[sec];
 +    for x in a..=u {
@@ -5348,6 +5370,19 @@ index 0000000..fe7b2e7
 +        });
 +    }
 +    fn press(&mut self, p: &mut Player, q: Pos) -> bool {
++        if in_gate(GOLD_GATE, q) {
++            if self.opened & (1 << GOLD_GATE) != 0 {
++                return true;
++            }
++            // Let mining continue even during the five-second countdown.
++            use crate::server::{items::Item, player::inventory::ItemSlot};
++            if matches!(
++                p.inventory.get_hotbar_slot(p.held_slot as usize),
++                Some(ItemSlot::Filled(Item::DiamondPickaxe | Item::GoldenAxe, _))
++            ) {
++                return false;
++            }
++        }
 +        if self.gate_at.is_some() && in_gate(self.sec, q) {
 +            use crate::server::{items::Item, player::inventory::ItemSlot};
 +            if matches!(
@@ -5710,7 +5745,7 @@ index 0000000..fe7b2e7
 +// Device previews may cover ordinary blocks. Protect both the face and its backing.
 +pub(crate) fn essential(b: BlockPos) -> bool {
 +    let q @ (x, y, z) = point(b);
-+    (0..4).any(|i| in_gate(i, q))
++    (0..GOLD_GATE).any(|i| in_gate(i, q))
 +        || STATIONS.iter().any(|row| row.contains(&q))
 +        || START
 +            .iter()
@@ -6036,6 +6071,31 @@ index 0000000..fe7b2e7
 +            let floor = BlockPos::new(100, 115, 40);
 +            dig(&mut p, floor);
 +            assert_ne!(s.world.get_block_at(100, 115, 40), Blocks::Air);
++            for (lo, _) in &GATES[..GOLD_GATE] {
++                assert!(essential(BlockPos::new(lo.0, lo.1, lo.2)));
++            }
++            command(&mut p, "p3", "s4");
++            p.position = DVec3::new(54.5, 115., 51.5);
++            let door = BlockPos::new(54, 116, 54);
++            assert_eq!(s.world.get_block_at(54, 116, 54), Blocks::GoldBlock);
++            dig(&mut p, door);
++            assert_eq!(s.world.get_block_at(54, 116, 54), Blocks::Air);
++            assert_eq!(p.p3.as_ref().unwrap().opened, 0);
++            s.world.tick_count += 199;
++            s.world.tick().unwrap();
++            assert_eq!(s.world.get_block_at(54, 116, 54), Blocks::GoldBlock);
++            p.p3.as_mut().unwrap().gate_at = Some(p.ticks_existed + 100);
++            dig(&mut p, door);
++            assert_eq!(s.world.get_block_at(54, 116, 54), Blocks::Air);
++            p.ticks_existed += 100;
++            tick(&mut p);
++            assert_eq!(p.p3.as_ref().unwrap().opened, 1 << GOLD_GATE);
++            s.world.tick_count += 199;
++            s.world.tick().unwrap();
++            let before = p.packet_buffer.buffer.len();
++            sync_open_gold_gate(&mut p);
++            assert!(p.packet_buffer.buffer.len() > before);
++            command(&mut p, "p3", "");
 +            p.position = DVec3::new(100., 119., 73.);
 +            dig(&mut p, BlockPos::new(99, 118, 72));
 +            assert_eq!(s.world.get_block_at(99, 118, 72), Blocks::Air);
@@ -6291,7 +6351,7 @@ index 7d010af..bee5745 100644
 -    // `/practice`-teleported rooms, Blaze most of all).
      player.server_teleport(pos, yaw, pitch, 0);
 diff --git a/src/main.rs b/src/main.rs
-index d9c9921..21352da 100644
+index d9c9921..d80a575 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -7,3 +7,3 @@ mod utils;
@@ -6683,7 +6743,7 @@ index d9c9921..21352da 100644
 +            if player.p3.is_some() { crate::dungeon::p3::drill::tick(player); }
 +            else if player.ticks_existed % 5 == 0 {
                  let stats = &player.dungeon_stats;
-@@ -992,81 +900,4 @@ async fn main() -> Result<()> {
+@@ -992,80 +900,6 @@ async fn main() -> Result<()> {
  
 -            let chunk_x = (player.position.x.floor() as i32) >> 4;
 -            let chunk_z = (player.position.z.floor() as i32) >> 4;
@@ -6763,31 +6823,32 @@ index d9c9921..21352da 100644
 -                        }
 -                    }
 -                }
--            }
 +            // Every player retains this small instance. Only send actual changes.
 +            server.world.chunk_grid.copy_updates(&mut player.packet_buffer);
- 
-@@ -1120,4 +951,4 @@ async fn main() -> Result<()> {
++            if player.p3.is_some() {
++                crate::dungeon::p3::drill::sync_open_gold_gate(player);
+             }
+@@ -1120,4 +954,4 @@ async fn main() -> Result<()> {
                          player.write_packet(&DisplayScoreboard {
 -                            position: -1, // -1 means hide the scoreboard
 -                            score_name: "SBScoreboard".into(),
 +                            position: 1, // clear the sidebar using an empty objective
 +                            score_name: "".into(),
                          });
-@@ -1144,4 +975,4 @@ async fn main() -> Result<()> {
+@@ -1144,4 +978,4 @@ async fn main() -> Result<()> {
                  player.write_packet(&DisplayScoreboard {
 -                    position: -1, // -1 means hide the scoreboard
 -                    score_name: "SBScoreboard".into(),
 +                    position: 1, // clear sidebar
 +                    score_name: "".into(),
                  });
-@@ -1260,3 +1091,4 @@ async fn main() -> Result<()> {
+@@ -1260,3 +1094,4 @@ async fn main() -> Result<()> {
                          };
 -                        // TODO: display correct keys
 +                        let wither = server.dungeon.keys.wither;
 +                        let blood = if server.dungeon.keys.blood > 0 { "§a✔" } else { "§c✖" };
                          //
-@@ -1270,10 +1102,6 @@ async fn main() -> Result<()> {
+@@ -1270,10 +1105,6 @@ async fn main() -> Result<()> {
                          let score = &server.dungeon.score;
 -                        let clear_percent = if score.total_rooms == 0 {
 -                            0
@@ -6800,7 +6861,7 @@ index d9c9921..21352da 100644
 -                            Keys: §c■ §c✖ §8■ §a0x
 +                            Keys: §c■ {blood} §8■ §a{wither}x
                              Time Elapsed: §a{time}
-@@ -1331,5 +1159,3 @@ async fn main() -> Result<()> {
+@@ -1331,5 +1162,3 @@ async fn main() -> Result<()> {
          }
 -        for chunk in &mut server.world.chunk_grid.chunks {
 -            chunk.packet_buffer = PacketBuffer::new();
