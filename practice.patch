@@ -8936,3 +8936,83 @@ index 0000000..b635b1e
 +    assert!(!marked(&p.inventory.items[36], p.left_etherwarp));
 +    fs::remove_file(Etherwarp::path(username)).unwrap();
 +}
+diff --git a/src/dungeon/room/waterboard.rs b/src/dungeon/room/waterboard.rs
+index 9f1a815..d637a6f 100644
+--- a/src/dungeon/room/waterboard.rs
++++ b/src/dungeon/room/waterboard.rs
+@@ -671,10 +671,4 @@ fn gate_top_middle_pos(gate: GateColor) -> BlockPos {
+ 
+-/// Extends (`closed`) or retracts every one of `gate`'s 5 real surrounding pistons, moving its
+-/// attached colored wool block along with it - these are real STICKY pistons (per the user's
+-/// own in-game observation: a retracted piston's wool doesn't just vanish, it stays visible
+-/// resting against the piston face), so at any given time each piston has its wool sitting in
+-/// exactly one of two spots: immediately against the base (`near_pos`, retracted/open, resting)
+-/// or pushed one space further out (`far_pos`, extended/closed, filling the gate) - never both,
+-/// never neither. The piston's own head render only ever shows at `near_pos`, and only while
+-/// extended (a sticky piston's retracted head has nothing to show once its block returns home).
++/// Side pistons move the wool into the doorway. The bottom red piston stays
++/// retracted so the wool under the door remains part of the room's center column.
+ fn set_gate_pistons(room: &Room, world: &mut World, gate: GateColor, closed: bool) {
+@@ -684,3 +678,7 @@ fn set_gate_pistons(room: &Room, world: &mut World, gate: GateColor, closed: boo
+         let base_pos = room.get_world_block_pos(&local_pos);
+-        world.set_block_at(Blocks::StickyPiston { direction: dir, extended: closed }, base_pos.x, base_pos.y, base_pos.z);
++        // Odin identifies the room by its center column. A piston head at
++        // (15, 55, 15) breaks that signature if the scan follows gate closure.
++        let fixed_wool = gate == GateColor::Red && local_dir == Direction::Up;
++        let extended = closed && !fixed_wool;
++        world.set_block_at(Blocks::StickyPiston { direction: dir, extended }, base_pos.x, base_pos.y, base_pos.z);
+ 
+@@ -690,9 +688,6 @@ fn set_gate_pistons(room: &Room, world: &mut World, gate: GateColor, closed: boo
+ 
+-        if closed {
+-            world.set_block_at(Blocks::PistonHead { direction: dir, sticky: true }, near_pos.x, near_pos.y, near_pos.z);
+-            world.set_block_at(Blocks::Wool { color }, far_pos.x, far_pos.y, far_pos.z);
+-        } else {
+-            world.set_block_at(Blocks::Wool { color }, near_pos.x, near_pos.y, near_pos.z);
+-            world.set_block_at(Blocks::Air, far_pos.x, far_pos.y, far_pos.z);
+-        }
++        let wool = Blocks::Wool { color };
++        let near = if extended { Blocks::PistonHead { direction: dir, sticky: true } } else { wool };
++        world.set_block_at(near, near_pos.x, near_pos.y, near_pos.z);
++        world.set_block_at(if closed { wool } else { Blocks::Air }, far_pos.x, far_pos.y, far_pos.z);
+     }
+@@ -1519,2 +1514,39 @@ mod pattern_decode {
+ 
++    #[test]
++    fn odin_recognizes_water_board_with_any_three_gates_closed() {
++        use crate::dungeon::room::room::RoomSegment;
++        let original = RoomData::from_raw_json(include_str!("../../room_data/rooms/65,water_board,-60,-60.json"));
++        let mut world = World::new();
++        for pattern in 0..4 {
++            let mut data = original.clone();
++            apply_pattern(&mut data, pattern);
++            let mut room = Room::new(vec![RoomSegment { x: 0, z: 0, neighbours: [None; 4] }], &[], data);
++            for rotation in [Direction::North, Direction::East, Direction::South, Direction::West] {
++                room.rotation = rotation;
++                let center = room.get_world_block_pos(&BlockPos::new(15, 56, 15));
++                for y in 12..=140 {
++                    world.set_block_at(block_at(&room.room_data, 15, y, 15), center.x, y, center.z);
++                }
++                for mask in (0u8..32).filter(|m| m.count_ones() == 3) {
++                    for gate in GateColor::ALL {
++                        let closed = mask & (1 << gate.solution_index()) != 0;
++                        apply_gate_state(&room, &mut world, gate, closed);
++                        let pos = room.get_world_block_pos(&gate.local_pos());
++                        let wool = matches!(world.get_block_at(pos.x, pos.y, pos.z), Blocks::Wool { .. });
++                        assert_eq!(wool, closed);
++                    }
++                    // Odin 1.3.6 hashes the block IDs in this column as a Java string.
++                    let mut column = String::new();
++                    for y in (12..=140).rev() {
++                        let id = world.get_block_at(center.x, y, center.z).get_block_state_id() >> 4;
++                        column.push_str(&id.to_string());
++                    }
++                    let core = column.bytes().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32));
++                    let expected = if mask & 16 == 0 { -109725212 } else { -364886424 };
++                    assert_eq!(core, expected, "pattern {pattern}, {rotation:?}, mask {mask:05b}");
++                }
++            }
++        }
++    }
++
+     /// Verifies `apply_pattern` actually produces 4 pairwise-distinct `block_data` arrays (and
