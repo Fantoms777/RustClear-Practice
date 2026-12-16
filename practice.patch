@@ -902,15 +902,19 @@ index ad9d4c6..cf1ab65 100644
 +    assert_eq!(w.entities_for_removal.iter().filter(|&&e| e == id).count(),1);
 +}
 diff --git a/src/server/entity/dungeon_mobs/spawner.rs b/src/server/entity/dungeon_mobs/spawner.rs
-index 5749eec..9a34fde 100644
+index 5749eec..71755c9 100644
 --- a/src/server/entity/dungeon_mobs/spawner.rs
 +++ b/src/server/entity/dungeon_mobs/spawner.rs
-@@ -27,3 +27,3 @@ use crate::server::items::item_stack::{ItemStack, ItemStackExt};
+@@ -7,2 +7,3 @@
+ 
++use super::placement::{rotate_offset, safe_spawn};
+ use crate::dungeon::room::room::Room;
+@@ -27,3 +28,3 @@ use crate::server::items::item_stack::{ItemStack, ItemStackExt};
  use crate::server::player::player::{GameProfile, GameProfileProperty, Player};
 -use crate::server::player::scoreboard::CREATE_TEAM;
 +use crate::server::player::scoreboard::ADD_PLAYER;
  use crate::server::utils::chat_component::chat_component_text::ChatComponentTextBuilder;
-@@ -38,21 +38,54 @@ use uuid::Uuid;
+@@ -38,21 +39,60 @@ use uuid::Uuid;
  
 -/// Loads this room's recorded mob data (if any) and spawns one of its observed layouts.
 -///
@@ -934,7 +938,7 @@ index 5749eec..9a34fde 100644
 +    Mixed,
 +    SingleMiniboss,
 +}
-+
+ 
 +fn layout(mobs: &[&MobSpawnJson]) -> Layout {
 +    let mut bosses = 0;
 +    let mut others = 0;
@@ -952,7 +956,7 @@ index 5749eec..9a34fde 100644
 +        _ => Layout::Mixed,
 +    }
 +}
- 
++
 +// Some visits only recorded stragglers. Prefer a complete solo miniboss
 +// capture when available, keeping every star in the selected run intact.
 +fn choose_layout(name: &str, id: &str) -> Option<Vec<&'static MobSpawnJson>> {
@@ -961,6 +965,12 @@ index 5749eec..9a34fde 100644
      for spawn in &file.spawns {
 +        // Both Default variants already spawn their own boss on entry.
 +        if name == "Default" && matches!(id, "246,102" | "210,66") && is_miniboss(spawn) {
++            continue;
++        }
++        // The Buttons recording includes a stray star embedded in the
++        // perimeter cobblestone at (62.78, 69, 48.5), beyond the stairs.
++        if name == "Buttons" && spawn.full_name == "Crypt Lurker"
++            && spawn.rel_x.floor() == 62.0 && spawn.rel_z.floor() == 48.0 {
 +            continue;
 +        }
          by_run.entry(spawn.run_index).or_default().push(spawn);
@@ -977,11 +987,11 @@ index 5749eec..9a34fde 100644
 -    for spawn in &by_run[&chosen] {
 +    for spawn in mobs {
          spawn_single_mob(world, room_index, room, corner, spawn);
-@@ -61,2 +94,18 @@ pub fn spawn_room_mobs(world: &mut World, room_index: usize, room: &Room) {
+@@ -61,2 +101,18 @@ pub fn spawn_room_mobs(world: &mut World, room_index: usize, room: &Room) {
  
 +#[test]
 +fn recorded_key_layouts() {
-+    for name in ["Market", "Flags", "Mossy", "Red Blue", "Well", "Rails", "Supertall"] {
++    for name in ["Buttons", "Market", "Flags", "Mossy", "Red Blue", "Well", "Rails", "Supertall"] {
 +        let mobs = choose_layout(name, "").unwrap();
 +        assert_eq!(mobs.iter().filter(|m| m.is_starred).count(), 1, "{name}");
 +        assert!(mobs.iter().any(|m| m.is_starred && is_miniboss(m)), "{name}");
@@ -996,7 +1006,12 @@ index 5749eec..9a34fde 100644
 +}
 +
  fn spawn_single_mob(world: &mut World, room_index: usize, room: &Room, corner: BlockPos, spawn: &MobSpawnJson) {
-@@ -115,13 +164,9 @@ fn spawn_single_mob(world: &mut World, room_index: usize, room: &Room, corner: B
+@@ -75,3 +131,3 @@ fn spawn_single_mob(world: &mut World, room_index: usize, room: &Room, corner: B
+     // the room data), which is what block placement and every other room feature key Y off of.
+-    let rotated = DVec3::new(spawn.rel_x, spawn.rel_y, spawn.rel_z).rotate(room.rotation); // rotate() never touches y
++    let rotated = rotate_offset(DVec3::new(spawn.rel_x, spawn.rel_y, spawn.rel_z), room.rotation);
+     let world_pos = DVec3::new(
+@@ -115,13 +171,10 @@ fn spawn_single_mob(world: &mut World, room_index: usize, room: &Room, corner: B
      let counts_toward_clear = spawn.is_starred && archetype.is_some();
 -    if counts_toward_clear {
 -        world.server_mut().dungeon.rooms[room_index].starred_mobs_remaining += 1;
@@ -1012,13 +1027,23 @@ index 5749eec..9a34fde 100644
 -    if archetype == Some(DungeonMobType::Fels) {
 -        spawn_fels_marker(world, room_index, counts_toward_clear, world_pos, yaw, base_kind, spawn_as_npc, upside_down, equipment, nametag, full_name);
 +    if archetype == Some(DungeonMobType::Fels) && !counts_toward_clear {
++        let Some(world_pos) = safe_spawn(world, room_index, world_pos, base_kind, archetype) else { return };
 +        spawn_fels_marker(world, room_index, world_pos, yaw, base_kind, spawn_as_npc, upside_down, equipment, nametag, full_name);
          return;
-@@ -249,2 +294,3 @@ pub(crate) fn spawn_active_mob(
+@@ -161,2 +214,3 @@ pub(crate) fn spawn_active_mob(
+ ) -> Option<EntityId> {
++    let world_pos = safe_spawn(world, room_index, world_pos, base_kind, archetype)?;
+     // `player`-kind archetypes fall back to a plain zombie model unless explicitly marked
+@@ -249,2 +303,3 @@ pub(crate) fn spawn_active_mob(
          world.entity_starred_mob_room.insert(entity_id, room_index);
 +        world.server_mut().dungeon.rooms[room_index].starred_mobs_remaining += 1;
      }
-@@ -863,5 +909,5 @@ impl EntityImpl for DungeonPlayerMobImpl {
+@@ -754,2 +809,4 @@ fn mimic_equipment() -> Equipment {
+ pub fn spawn_mimic(world: &mut World, position: DVec3, yaw: f32, room_index: usize) -> anyhow::Result<EntityId> {
++    let position = safe_spawn(world, room_index, position, MobBaseKind::Zombie, Some(DungeonMobType::Mimic))
++        .ok_or_else(|| anyhow::anyhow!("No open space near mimic chest"))?;
+     let metadata = EntityMetadata::new(EntityVariant::Zombie {
+@@ -863,5 +920,5 @@ impl EntityImpl for DungeonPlayerMobImpl {
  
 -        let team_name = format!("dmob{}", entity.id);
 +        let team_name = "npc_hide";
@@ -1026,29 +1051,29 @@ index 5749eec..9a34fde 100644
 -            name: SizedString::truncated(&team_name),
 +            name: SizedString::truncated(team_name),
              display_name: SizedString::truncated(""),
-@@ -872,3 +918,3 @@ impl EntityImpl for DungeonPlayerMobImpl {
+@@ -872,3 +929,3 @@ impl EntityImpl for DungeonPlayerMobImpl {
              players: vec![SizedString::truncated(&self.username)],
 -            action: CREATE_TEAM,
 +            action: ADD_PLAYER,
              friendly_flags: 0,
-@@ -946,3 +992,2 @@ fn spawn_fels_marker(
+@@ -946,3 +1003,2 @@ fn spawn_fels_marker(
      room_index: usize,
 -    counts_toward_clear: bool,
      world_pos: DVec3,
-@@ -963,3 +1008,2 @@ fn spawn_fels_marker(
+@@ -963,3 +1019,2 @@ fn spawn_fels_marker(
          room_index,
 -        counts_toward_clear,
          yaw,
-@@ -994,3 +1038,2 @@ struct FelsMarkerImpl {
+@@ -994,3 +1049,2 @@ struct FelsMarkerImpl {
      room_index: usize,
 -    counts_toward_clear: bool,
      yaw: f32,
-@@ -1023,3 +1066,3 @@ impl EntityImpl for FelsMarkerImpl {
+@@ -1023,3 +1077,3 @@ impl EntityImpl for FelsMarkerImpl {
              true,
 -            self.counts_toward_clear,
 +            false,
              self.trigger_pos,
-@@ -1037 +1080,80 @@ impl EntityImpl for FelsMarkerImpl {
+@@ -1037 +1091,80 @@ impl EntityImpl for FelsMarkerImpl {
  }
 +
 +#[test]
@@ -8455,3 +8480,150 @@ index 40753d8..0000000
 -    }
 -}
 \ No newline at end of file
+diff --git a/src/server/entity/dungeon_mobs/mod.rs b/src/server/entity/dungeon_mobs/mod.rs
+index 4bb83d0..3e4c7f2 100644
+--- a/src/server/entity/dungeon_mobs/mod.rs
++++ b/src/server/entity/dungeon_mobs/mod.rs
+@@ -1 +1,2 @@
++mod placement;
+ pub mod ai;
+diff --git a/src/server/entity/dungeon_mobs/placement.rs b/src/server/entity/dungeon_mobs/placement.rs
+new file mode 100644
+index 0000000..350a34b
+--- /dev/null
++++ b/src/server/entity/dungeon_mobs/placement.rs
+@@ -0,0 +1,134 @@
++use super::{
++    ai::physics,
++    mob_type::{DungeonMobType, MobBaseKind},
++};
++use crate::server::{
++    block::block_collision::{check_block_collisions, get_block_aabb},
++    utils::{aabb::AABB, direction::Direction, dvec3::DVec3},
++    world::World,
++};
++
++// Block coordinates rotate around the origin block. Entity coordinates are
++// continuous, so their pivot is the center of that block, including on flips.
++pub(super) fn rotate_offset(offset: DVec3, rotation: Direction) -> DVec3 {
++    let center = DVec3::new(0.5, 0., 0.5);
++    (offset - center).rotate(rotation) + center
++}
++
++pub(super) fn safe_spawn(
++    world: &World,
++    room_index: usize,
++    pos: DVec3,
++    kind: MobBaseKind,
++    mob: Option<DungeonMobType>,
++) -> Option<DVec3> {
++    let (width, height) = if mob.is_some_and(|m| m.is_wither_skeleton()) {
++        (0.72, 2.54)
++    } else {
++        physics::size_for(kind)
++    };
++    let body = AABB::from_height_width(height, width);
++    // Standalone worlds without a room grid still need collision checks.
++    let dungeon = if world.server.is_null() {
++        None
++    } else {
++        Some(&world.server_mut().dungeon).filter(|d| !d.rooms.is_empty())
++    };
++    let inside = |p: DVec3| {
++        dungeon.is_none_or(|d| {
++            d.get_room_at(p.x.floor() as i32, p.z.floor() as i32) == Some(room_index)
++        })
++    };
++    let clear = |p: DVec3| {
++        !check_block_collisions(world, &body.clone().offset(p)) && !physics::is_in_lava(world, p)
++    };
++    if inside(pos) && clear(pos) {
++        return Some(pos);
++    }
++
++    // Only search on a bad spawn. Use the actual top of slabs and carpets.
++    let mut best = None;
++    let mut cost = f64::INFINITY;
++    for radius in 0i32..=12 {
++        if (radius as f64 - 0.5).powi(2) > cost {
++            break;
++        }
++        for dx in -radius..=radius {
++            for dz in -radius..=radius {
++                if dx.abs().max(dz.abs()) != radius {
++                    continue;
++                }
++                let x = pos.x.floor() as i32 + dx;
++                let z = pos.z.floor() as i32 + dz;
++                let mut p = DVec3::new(x as f64 + 0.5, pos.y, z as f64 + 0.5);
++                if !inside(p) {
++                    continue;
++                }
++                for dy in -7..=5 {
++                    let y = pos.y.floor() as i32 + dy;
++                    let Some(floor) = get_block_aabb(world.get_block_at(x, y, z), x, y, z) else {
++                        continue;
++                    };
++                    p.y = floor.max.y + 0.0001;
++                    let distance = p.distance_squared(&pos) + 2.0 * (p.y - pos.y).powi(2);
++                    if distance >= cost || !clear(p) {
++                        continue;
++                    }
++                    // Avoid sealed, one-block-wide pockets.
++                    if ![(1., 0.), (-1., 0.), (0., 1.), (0., -1.)]
++                        .iter()
++                        .any(|&(a, b)| clear(p + DVec3::new(a, 0., b)))
++                    {
++                        continue;
++                    }
++                    best = Some(p);
++                    cost = distance;
++                }
++            }
++        }
++    }
++    best
++}
++
++#[test]
++fn rotations_preserve_block_centers() {
++    use crate::server::block::block_position::BlockPos;
++    for dir in [
++        Direction::North,
++        Direction::East,
++        Direction::South,
++        Direction::West,
++    ] {
++        let block = BlockPos::new(4, 69, 11).rotate(dir);
++        assert_eq!(
++            rotate_offset(DVec3::new(4.5, 69., 11.5), dir),
++            DVec3::new(block.x as f64 + 0.5, 69., block.z as f64 + 0.5)
++        );
++    }
++}
++
++#[test]
++fn blocked_spawn_needs_floor_and_full_headroom() {
++    use crate::server::block::blocks::Blocks;
++    let mut world = World::new();
++    let stone = Blocks::from(1u16 << 4);
++    let pos = DVec3::new(0.5, 69., 0.5);
++    world.set_block_at(stone, 0, 70, 0);
++    world.set_block_at(stone, 1, 68, 0);
++    world.set_block_at(stone, 1, 71, 0);
++    world.set_block_at(stone, 0, 68, 3);
++    let spot = safe_spawn(
++        &world,
++        0,
++        pos,
++        MobBaseKind::Enderman,
++        Some(DungeonMobType::Fels),
++    )
++    .unwrap();
++    assert_eq!((spot.x, spot.z), (0.5, 3.5));
++    assert!(physics::is_on_ground(&world, spot, 0.6));
++    assert_eq!(
++        safe_spawn(&world, 0, spot, MobBaseKind::Enderman, None),
++        Some(spot)
++    );
++}
