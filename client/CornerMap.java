@@ -10,8 +10,81 @@ import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import org.lwjgl.opengl.GL11;
 
-@Mod(modid="rustclearcorner",name="RustClear Corner Map",version="4.0",clientSideOnly=true,acceptableRemoteVersions="*")
+@Mod(modid="rustclearcorner",name="RustClear Corner Map",version="4.1",clientSideOnly=true,acceptableRemoteVersions="*")
 public final class CornerMap {
+    // Cancel the physical press before Minecraft queues an attack or starts swinging.
+    // The local server marks only the enabled player's AOTV, including after swaps.
+    @SubscribeEvent(priority=EventPriority.HIGHEST)
+    public void mouse(net.minecraftforge.client.event.MouseEvent event) {
+        if(event.button!=0 || !event.buttonstate || shortcutFailed) return;
+        try {
+            if(screen.get(mc)!=null || world.get(mc)==null) return;
+            Object s=server.invoke(mc);
+            if(s==null) return;
+            String host=(String)address.get(s);
+            if(!"127.0.0.1:4972".equals(host) && !"localhost:4972".equalsIgnoreCase(host)) return;
+            if(shortcut==null) shortcut=new Shortcut();
+            shortcut.click(mc,event);
+        } catch(Exception e) {
+            shortcutFailed=true;
+            e.printStackTrace();
+        }
+    }
+
+    private Shortcut shortcut;
+    private boolean shortcutFailed;
+    private static final class Shortcut {
+        final Class<?> game=type("client.Minecraft"), entity=type("entity.Entity"),
+            stack=type("item.ItemStack"), action=type("network.play.client.C0BPacketEntityAction$Action");
+        final Field player=game.getField("field_71439_g"), focus=game.getField("field_71415_G"),
+            controller=game.getField("field_71442_b"), settings=game.getField("field_71474_y"),
+            attack=type("client.settings.GameSettings").getField("field_74312_F"),
+            yaw=entity.getField("field_70177_z"), pitch=entity.getField("field_70125_A"),
+            ground=entity.getField("field_70122_E");
+        final Method key=type("client.settings.KeyBinding").getMethod("func_151463_i"),
+            held=type("entity.EntityLivingBase").getMethod("func_70694_bm"),
+            tag=stack.getMethod("func_77978_p"),
+            flag=type("nbt.NBTTagCompound").getMethod("func_74767_n",String.class),
+            sneaking=type("client.entity.EntityPlayerSP").getMethod("func_70093_af"),
+            sync=type("client.multiplayer.PlayerControllerMP").getDeclaredMethod("func_78750_j"),
+            network=game.getMethod("func_147114_u"),
+            send=type("client.network.NetHandlerPlayClient").getMethod("func_147297_a",type("network.Packet"));
+        final Constructor<?> pose=type("network.play.client.C0BPacketEntityAction").getConstructor(entity,action),
+            use=type("network.play.client.C08PacketPlayerBlockPlacement").getConstructor(stack),
+            look=type("network.play.client.C03PacketPlayer$C05PacketPlayerLook").getConstructor(float.class,float.class,boolean.class);
+        final Object start,stop;
+
+        Shortcut() throws Exception {
+            sync.setAccessible(true);
+            Method valueOf=action.getMethod("valueOf",String.class);
+            start=valueOf.invoke(null,"START_SNEAKING");
+            stop=valueOf.invoke(null,"STOP_SNEAKING");
+        }
+
+        void click(Object mc,net.minecraftforge.client.event.MouseEvent event) throws ReflectiveOperationException {
+            Object p=player.get(mc);
+            if(p==null || !focus.getBoolean(mc) || (Integer)key.invoke(attack.get(settings.get(mc)))!=-100) return;
+            Object item=held.invoke(p);
+            Object nbt=item==null?null:tag.invoke(item);
+            if(nbt==null || !(Boolean)flag.invoke(nbt,"RustClearEtherwarp")) return;
+            Object net=network.invoke(mc);
+            if(net==null) return;
+            boolean alreadySneaking=(Boolean)sneaking.invoke(p);
+            Object rightClick=use.newInstance(item);
+            Object release=alreadySneaking?null:pose.newInstance(p,stop);
+            event.setCanceled(true);
+            sync.invoke(controller.get(mc));
+            send.invoke(net,look.newInstance(yaw.getFloat(p),pitch.getFloat(p),ground.getBoolean(p)));
+            // A shift press can arrive before the next vanilla movement update.
+            send.invoke(net,pose.newInstance(p,start));
+            try {
+                send.invoke(net,rightClick);
+            } finally {
+                if(release!=null) send.invoke(net,release);
+            }
+        }
+    }
+
     private Object mc;
     private Field world, renderer, address;
     private Method server, lookup, maps, draw, color, depthOff, depthOn, alphaOn;
