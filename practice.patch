@@ -9314,3 +9314,37 @@ index 8438662..cc128ad 100644
 +        rooms.push(room);
 +    }
 +}
+diff --git a/src/dungeon/room/ice_fill.rs b/src/dungeon/room/ice_fill.rs
+index 3cd92c1..542af8b 100644
+--- a/src/dungeon/room/ice_fill.rs
++++ b/src/dungeon/room/ice_fill.rs
+@@ -97,3 +97,3 @@ const FOOTPRINTS: [&[(i32, i32)]; 3] = [FLOOR_0_FOOTPRINT, FLOOR_1_FOOTPRINT, FL
+ // `RoomsWorldHelper` ChatTriggers module) - see `src/room_data/misc/puzzles/icefillpatterns.json`
+-// for the raw capture. Each tuple is the (x, z) of an ice tile that pattern blocks - the actual
++// for the raw capture, with one correction noted below. Each tuple is the (x, z) of an ice tile that pattern blocks - the actual
+ // obstacle block is placed one above it (`y + 1`), matching RustClear's own
+@@ -120,3 +120,4 @@ const FLOOR_2_OBSTACLE_PATTERNS: &[&[(i32, i32)]] = &[
+     &[(16,25), (14,24), (13,24), (17,22), (16,22), (16,21), (14,20), (14,19)],
+-    &[(16,25), (15,23), (15,20), (14,21), (13,21)],
++    // The capture missed the far corner. Both Odin routes avoid it.
++    &[(16,25), (15,23), (15,20), (14,21), (13,21), (12,25)],
+     &[(14,21), (15,21), (16,21), (16,24), (16,25), (14,25)],
+@@ -574 +575,18 @@ fn open_reward_chests(state_rc: &Rc<RefCell<IceFillState>>, room: &Room, world:
+ }
++
++#[test]
++fn ice_fill_patterns_balance_alternating_steps() {
++    // Every orthogonal step changes tile color. Entry and exit are opposite
++    // colors on all three floors, so a valid route needs equal counts.
++    for (floor, patterns) in OBSTACLE_PATTERNS.iter().enumerate() {
++        for (index, blocked) in patterns.iter().enumerate() {
++            let mut counts = [0; 2];
++            for &(x, z) in FOOTPRINTS[floor] {
++                if !blocked.contains(&(x, z)) {
++                    counts[((x + z) & 1) as usize] += 1;
++                }
++            }
++            assert_eq!(counts[0], counts[1], "floor {} pattern {}", floor + 1, index + 1);
++        }
++    }
++}
