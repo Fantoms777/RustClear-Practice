@@ -311,7 +311,7 @@ index cde419c..eeff689 100644
 -            }
          }
 diff --git a/src/dungeon/room/secrets_loader.rs b/src/dungeon/room/secrets_loader.rs
-index b0a8c2a..baa5c95 100644
+index b0a8c2a..83ed61a 100644
 --- a/src/dungeon/room/secrets_loader.rs
 +++ b/src/dungeon/room/secrets_loader.rs
 @@ -13,3 +13,3 @@ use std::rc::Rc;
@@ -319,6 +319,18 @@ index b0a8c2a..baa5c95 100644
 -use rand::Rng;
 +
  
+@@ -232,4 +232,10 @@ pub fn load_secrets_for_room(room_name: &str, corner: BlockPos, rotation: crate:
+         
++    } else if room_name == "Sand Dragon" {
++        // bettermapRooms.json records the single chest, but Chests/secrets.json omits this room.
++        let offset = BlockPos::new(15, 86, 26).rotate(rotation);
++        let pos = BlockPos::new(corner.x + offset.x, offset.y, corner.z + offset.z);
++        let chest = SecretType::SecretChest { direction: Direction::North.rotate(rotation) };
++        secrets.push(Rc::new(RefCell::new(DungeonSecret::new(chest, pos, 4.0))));
+     }
+-    
++
+     secrets
 diff --git a/src/dungeon/score.rs b/src/dungeon/score.rs
 index 486040d..7facc33 100644
 --- a/src/dungeon/score.rs
@@ -9242,3 +9254,69 @@ index b1ae2e8..ea6ac02 100644
 +    assert!(!gravel.spawns.is_empty());
 +    assert!(gravel.spawns.iter().all(|mob| !mob.is_starred));
  }
+diff --git a/src/dungeon/room/room_data.rs b/src/dungeon/room/room_data.rs
+index 8438662..cc128ad 100644
+--- a/src/dungeon/room/room_data.rs
++++ b/src/dungeon/room/room_data.rs
+@@ -213,4 +213,59 @@ pub fn get_random_data_with_type(
+         .choose(&mut seeded_rng())
++        .or_else(|| {
++            // The layout format groups rare dead ends with normal rooms.
++            // Sand Dragon is the only matching capture, even for layouts with several dead ends.
++            if room_type == RoomType::Normal && room_shape == RoomShape::OneByOneEnd {
++                data_storage.values().find(|room| room.room_type == RoomType::Rare && room.shape == room_shape)
++            } else {
++                None
++            }
++        })
+         .unwrap_or(&RoomData::dummy())
+         .clone()
+-}
+\ No newline at end of file
++}
++
++#[test]
++fn sand_dragon_fits_each_dead_end_and_supplies_its_chest() {
++    use crate::dungeon::{door::DoorType, dungeon::DUNGEON_ORIGIN, room::secrets::DungeonSecret};
++    use crate::server::{
++        block::{block_parameter::Axis, block_position::BlockPos},
++        world::World,
++    };
++    let mut catalog = DeterministicHashMap::default();
++    let data = RoomData::from_raw_json(include_str!("../../room_data/rooms/120,sand_dragon,102,-60.json"));
++    catalog.insert(0, data);
++    let mut world = World::new();
++    let mut rooms = Vec::new();
++    for (i, (dx, dz)) in [(0, -1), (1, 0), (0, 1), (-1, 0)].into_iter().enumerate() {
++        let x = DUNGEON_ORIGIN.0 + 15 + i as i32 * 32;
++        let z = DUNGEON_ORIGIN.1 + 15;
++        let door = Door {
++            x: x + dx * 16,
++            z: z + dz * 16,
++            direction: if dx == 0 { Axis::Z } else { Axis::X },
++            door_type: DoorType::NORMAL,
++            key_granted: false,
++            opened: false,
++        };
++        let segments = vec![RoomSegment {
++            x: i,
++            z: 0,
++            neighbours: [None; 4],
++        }];
++        let shape = RoomShape::from_segments(&segments, std::slice::from_ref(&door));
++        let data = get_random_data_with_type(RoomType::Normal, shape, &catalog, &rooms);
++        assert_eq!(data.room_type, RoomType::Rare);
++        let mut room = Room::new(segments, &[door], data);
++        room.load_into_world(i, &mut world);
++        assert_eq!(world.get_block_at(x + dx * 15, 69, z + dz * 15), Blocks::Air);
++        assert_ne!(world.get_block_at(x - dx * 15, 69, z - dz * 15), Blocks::Air);
++        assert_eq!(room.json_secrets.len(), 1);
++        let chest = &room.json_secrets[0];
++        let pos = BlockPos::new(x - dx * 11, 86, z - dz * 11);
++        assert_eq!(chest.borrow().block_pos, pos);
++        assert_eq!(world.get_block_at(pos.x, pos.y, pos.z), Blocks::Air);
++        DungeonSecret::spawn_into_world(chest, chest.borrow_mut(), &mut world);
++        assert!(world.interactable_blocks.contains_key(&pos));
++        rooms.push(room);
++    }
++}
