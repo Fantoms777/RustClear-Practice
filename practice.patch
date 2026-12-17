@@ -4836,10 +4836,10 @@ index bb04ccd..9ef72e1 100644
 \ No newline at end of file
 diff --git a/src/dungeon/p3/drill.rs b/src/dungeon/p3/drill.rs
 new file mode 100644
-index 0000000..4333cd0
+index 0000000..a5091f4
 --- /dev/null
 +++ b/src/dungeon/p3/drill.rs
-@@ -0,0 +1,1504 @@
+@@ -0,0 +1,1498 @@
 +//! Solo drills in the captured arena. All changing blocks are per-player previews.
 +use crate::net::protocol::play::clientbound::{BlockChange, PlayerAbilities};
 +use crate::server::{
@@ -4893,21 +4893,21 @@ index 0000000..4333cd0
 +];
 +const START: [Pos; 4] = [
 +    (100, 117, 40),
-+    (76, 124, 137),
-+    (10, 119, 111),
-+    (31, 119, 45),
++    (100, 116, 132),
++    (8, 116, 132),
++    (8, 116, 40),
 +];
 +// Clockwise around the arena, looking through each entrance.
-+const ENTRY_YAW: [f32; 4] = [0., 145., 125., -134.];
-+const ENTRY_PITCH: [f32; 4] = [0., 28., 24., 26.];
++const ENTRY_YAW: [f32; 4] = [0., 90., 180., -90.];
 +fn enter(p: &mut Player, sec: usize) {
-+    warp_at(p, START[sec], ENTRY_YAW[sec], ENTRY_PITCH[sec]);
++    warp_at(p, START[sec], ENTRY_YAW[sec], 0.);
 +}
 +const DEVICE: [Pos; 4] = [(108, 120, 93), (60, 132, 140), (0, 120, 77), (63, 127, 35)];
 +const NAMES: [&str; 4] = ["Simon Says", "Lamps", "Arrow alignment", "Targets"];
 +const FACING: [f32; 4] = [-90., 0., 90., -11.3];
 +const DEVICE_PITCH: [f32; 4] = [-7., -18., -19., 0.];
-+const TOUR: [Pos; 4] = [(54, 225, 74), (63, 166, 87), (100, 117, 40), (61, 65, 77)];
++const TOUR: [Pos; 4] = [(73, 221, 14), (73, 165, 41), START[0], (54, 64, 114)];
++const TOUR_YAW: [f32; 4] = [0., 0., ENTRY_YAW[0], 180.];
 +const TERMS: [TerminalType; 5] = [
 +    TerminalType::Order,
 +    TerminalType::Panes,
@@ -5022,11 +5022,6 @@ index 0000000..4333cd0
 +}
 +fn warp_at(p: &mut Player, pos: Pos, yaw: f32, pitch: f32) {
 +    let mut v = vec(pos);
-+    // Stand in the middle of the two-block-wide entrance platforms.
-+    if let Some(i) = START.iter().position(|&q| q == pos) {
-+        v.x += [0., 0.5, 0.5, 0.5][i];
-+        v.z += [0., -0.5, -0.5, 0.5][i];
-+    }
 +    if pos == DEVICE[0] {
 +        v.z += 0.5;
 +    }
@@ -5080,11 +5075,8 @@ index 0000000..4333cd0
 +            .unwrap()
 +            .set_block_at(*b, x & 15, y & 15, z & 15);
 +    }
-+    s.world.set_spawn_point(
-+        DVec3::new(100.5, 116.0625, 40.5),
-+        ENTRY_YAW[0],
-+        ENTRY_PITCH[0],
-+    );
++    s.world
++        .set_spawn_point(DVec3::new(100.5, 116.0625, 40.5), ENTRY_YAW[0], 0.);
 +    s.p3_mode = true;
 +    println!("P3 solo practice loaded. /p3 help for commands.");
 +    Ok(())
@@ -5541,18 +5533,7 @@ index 0000000..4333cd0
 +            }
 +        };
 +        r.tour = true;
-+        // P3 uses its actual entry. Other floors face inward from a central ledge.
-+        if i == 2 {
-+            enter(p, 0)
-+        } else {
-+            let (x, _, z) = TOUR[i];
-+            warp_at(
-+                p,
-+                TOUR[i],
-+                ((x - 63) as f32).atan2((76 - z) as f32).to_degrees(),
-+                5.,
-+            );
-+        }
++        warp_at(p, TOUR[i], TOUR_YAW[i], 0.);
 +        p.send_message("§bArena tour • /fly to toggle flight • /p3 to return.");
 +    } else {
 +        match arg {
@@ -6323,16 +6304,29 @@ index 0000000..4333cd0
 +        click(&mut p, gate);
 +        assert_eq!(p.p3.as_ref().unwrap().opened, 1);
 +        assert_eq!(p.p3.as_ref().unwrap().sec, 1);
-+        command(&mut p, "boss", "p4");
-+        assert!(p.p3.as_ref().unwrap().tour);
-+        for i in 0..4 {
++        for (phase, x, y, z, yaw) in [
++            ("p1", 73.5, 221., 14.5, 0.),
++            ("p2", 73.5, 165., 41.5, 0.),
++            ("p3", 100.5, 116.0625, 40.5, 0.),
++            ("p4", 54.5, 64., 114.5, 180.),
++        ] {
++            command(&mut p, "boss", phase);
++            assert!(p.p3.as_ref().unwrap().tour);
++            assert_eq!(p.position, DVec3::new(x, y, z), "{phase}");
++            assert_eq!((p.yaw, p.pitch), (yaw, 0.), "{phase}");
++        }
++        for (i, (x, y, z, yaw)) in [
++            (100.5, 116.0625, 40.5, 0.),
++            (100.5, 115.0625, 132.5, 90.),
++            (8.5, 115.0625, 132.5, 180.),
++            (8.5, 115.0625, 40.5, -90.),
++        ]
++        .into_iter()
++        .enumerate()
++        {
 +            command(&mut p, "p3", &format!("s{}", i + 1));
-+            if i == 0 {
-+                assert_eq!(p.position, DVec3::new(100.5, 116.0625, 40.5));
-+            } else {
-+                assert!(p.position.distance_to(&vec(START[i])) < 0.8);
-+            }
-+            assert_eq!(p.yaw, ENTRY_YAW[i]);
++            assert_eq!(p.position, DVec3::new(x, y, z));
++            assert_eq!((p.yaw, p.pitch), (yaw, 0.));
 +            let (x, y, z) = START[i];
 +            for d in 1..=6 {
 +                let (dx, dz) = [(0, 1), (-1, 0), (0, -1), (1, 0)][i];
