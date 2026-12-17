@@ -6354,7 +6354,7 @@ index 7d010af..bee5745 100644
 -    // `/practice`-teleported rooms, Blaze most of all).
      player.server_teleport(pos, yaw, pitch, 0);
 diff --git a/src/main.rs b/src/main.rs
-index d9c9921..d80a575 100644
+index d9c9921..f6e8963 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -7,3 +7,3 @@ mod utils;
@@ -6505,7 +6505,16 @@ index d9c9921..d80a575 100644
 -                MortImpl { last_interact_tick: u32::MAX },
 +                MortImpl,
                  Some(mort_uuid),
-@@ -458,2 +409,10 @@ pub fn populate_dungeon_world(server: &mut Server) -> anyhow::Result<()> {
+@@ -456,4 +407,19 @@ pub fn populate_dungeon_world(server: &mut Server) -> anyhow::Result<()> {
+ 
++// Metadata files otherwise deserialize as unnamed, empty normal rooms.
++fn is_room_file(path: &std::path::Path) -> bool {
++    path.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
++        name.ends_with(".json") && !matches!(name, "bettermapRooms.json" | "secrets.json")
++    })
++}
++
+ #[tokio::main]
  async fn main() -> Result<()> {
 +    let listener = tokio::net::TcpListener::bind("127.0.0.1:4972").await.map_err(|err| {
 +        if err.kind() == std::io::ErrorKind::AddrInUse {
@@ -6516,7 +6525,15 @@ index d9c9921..d80a575 100644
 +    })?;
 +    crate::net::protocol::login::serverbound::load_skin();
      let (network_tx, network_rx) = unbounded_channel::<NetworkThreadMessage>();
-@@ -567,2 +526,23 @@ async fn main() -> Result<()> {
+@@ -495,6 +461,3 @@ async fn main() -> Result<()> {
+             let file = file.as_file()?;
+-            let file_name = file.path().file_name()?.to_str()?;
+-
+-            // Skip bettermapRooms.json - it's not a room file
+-            if file_name == "bettermapRooms.json" {
++            if !is_room_file(file.path()) {
+                 return None;
+@@ -567,2 +530,23 @@ async fn main() -> Result<()> {
  
 +    // Keep the listener and parsed templates alive across fresh game sessions.
 +    tokio::spawn(run_network_thread(listener, network_rx, network_tx.clone(), main_tx));
@@ -6540,7 +6557,7 @@ index d9c9921..d80a575 100644
 +) -> Result<Option<Templates>> {
 +    use crate::server::world::SessionEnd;
      let dungeon_strings = include_str!("dungeon_storage/dungeons.txt")
-@@ -580,4 +560,7 @@ async fn main() -> Result<()> {
+@@ -580,4 +564,7 @@ async fn main() -> Result<()> {
  
 -    let dungeon = if practice_mode {
 -        println!("Launching in PRACTICE mode - use /practice <room> <door> in-game to load a room.");
@@ -6550,7 +6567,7 @@ index d9c9921..d80a575 100644
 +    } else if practice_mode {
 +        println!("Room practice: /practice <room> <door> <secrets>. Use Tab to list rooms.");
          Dungeon::from_layout(Vec::new(), Vec::new())?
-@@ -617,93 +600,10 @@ async fn main() -> Result<()> {
+@@ -617,93 +604,10 @@ async fn main() -> Result<()> {
      let mut tick_interval = tokio::time::interval(Duration::from_millis(50));
 -    tokio::spawn(run_network_thread(
 -        network_rx,
@@ -6652,7 +6669,7 @@ index d9c9921..d80a575 100644
 +    server.world.chunk_grid.finish_tick();
 +
  
-@@ -731,2 +631,31 @@ async fn main() -> Result<()> {
+@@ -731,2 +635,31 @@ async fn main() -> Result<()> {
              server.process_event(message).unwrap_or_else(|err| eprintln!("Error processing event: {err}"));
 +            if let Some(action) = server.world.session_end.take() {
 +                let reason = match action {
@@ -6684,7 +6701,7 @@ index d9c9921..d80a575 100644
 +                return Ok(None);
 +            }
          }
-@@ -797,7 +726,3 @@ async fn main() -> Result<()> {
+@@ -797,7 +730,3 @@ async fn main() -> Result<()> {
              let score = &server.dungeon.score;
 -            let clear_percent = if score.total_rooms == 0 {
 -                0
@@ -6693,7 +6710,7 @@ index d9c9921..d80a575 100644
 -            };
 +            let clear_percent = score.clear_percent();
              // Odin's `secretPercentRegex` (`^ Secrets Found: ([\d.]+)%$`) allows a decimal point -
-@@ -869,15 +794,2 @@ async fn main() -> Result<()> {
+@@ -869,15 +798,2 @@ async fn main() -> Result<()> {
  
 -            // Puzzle-done reporting, placeholder rule: a puzzle counts as solved (✔) the instant
 -            // its room is entered - real per-puzzle-type solve/fail mechanics don't exist in this
@@ -6709,7 +6726,7 @@ index d9c9921..d80a575 100644
 -            // every puzzle room name already scraped except "Blaze", which Odin's enum calls
 -            // "Higher Or Lower".
              let puzzle_rooms: Vec<_> = server.dungeon.rooms.iter()
-@@ -892,14 +804,9 @@ async fn main() -> Result<()> {
+@@ -892,14 +808,9 @@ async fn main() -> Result<()> {
                  if let Some(display_name) = puzzle_odin_display_name(&room.room_data.name) {
 -                    // Odin's `puzzleRegex` (`DungeonListener.kt`) reads "✔" as Completed and
 -                    // "✖" as Failed - two genuinely distinct outcomes there, unlike the in-game
@@ -6731,12 +6748,12 @@ index d9c9921..d80a575 100644
 +                        ('✦', "§e")
 +                    };
                      server.world.player_info.set_line(slot, tab_stat_line(format!("\u{a7}7 {display_name}: \u{a7}7[{glyph_color}{glyph}\u{a7}7]")));
-@@ -911,4 +818,2 @@ async fn main() -> Result<()> {
+@@ -911,4 +822,2 @@ async fn main() -> Result<()> {
  
 -        // this needs to be changed to work with loaded chunks, tracking last sent data per player (maybe), etc.
 -        // also needs to actually be in a vanilla adjacent way.
          for player in server.world.players.values_mut() {
-@@ -921,4 +826,7 @@ async fn main() -> Result<()> {
+@@ -921,4 +830,7 @@ async fn main() -> Result<()> {
  
 -            // Send action bar every 5 ticks
 -            if player.ticks_existed % 5 == 0 {
@@ -6746,7 +6763,7 @@ index d9c9921..d80a575 100644
 +            if player.p3.is_some() { crate::dungeon::p3::drill::tick(player); }
 +            else if player.ticks_existed % 5 == 0 {
                  let stats = &player.dungeon_stats;
-@@ -992,80 +900,6 @@ async fn main() -> Result<()> {
+@@ -992,80 +904,6 @@ async fn main() -> Result<()> {
  
 -            let chunk_x = (player.position.x.floor() as i32) >> 4;
 -            let chunk_z = (player.position.z.floor() as i32) >> 4;
@@ -6831,27 +6848,27 @@ index d9c9921..d80a575 100644
 +            if player.p3.is_some() {
 +                crate::dungeon::p3::drill::sync_open_gold_gate(player);
              }
-@@ -1120,4 +954,4 @@ async fn main() -> Result<()> {
+@@ -1120,4 +958,4 @@ async fn main() -> Result<()> {
                          player.write_packet(&DisplayScoreboard {
 -                            position: -1, // -1 means hide the scoreboard
 -                            score_name: "SBScoreboard".into(),
 +                            position: 1, // clear the sidebar using an empty objective
 +                            score_name: "".into(),
                          });
-@@ -1144,4 +978,4 @@ async fn main() -> Result<()> {
+@@ -1144,4 +982,4 @@ async fn main() -> Result<()> {
                  player.write_packet(&DisplayScoreboard {
 -                    position: -1, // -1 means hide the scoreboard
 -                    score_name: "SBScoreboard".into(),
 +                    position: 1, // clear sidebar
 +                    score_name: "".into(),
                  });
-@@ -1260,3 +1094,4 @@ async fn main() -> Result<()> {
+@@ -1260,3 +1098,4 @@ async fn main() -> Result<()> {
                          };
 -                        // TODO: display correct keys
 +                        let wither = server.dungeon.keys.wither;
 +                        let blood = if server.dungeon.keys.blood > 0 { "§a✔" } else { "§c✖" };
                          //
-@@ -1270,10 +1105,6 @@ async fn main() -> Result<()> {
+@@ -1270,10 +1109,6 @@ async fn main() -> Result<()> {
                          let score = &server.dungeon.score;
 -                        let clear_percent = if score.total_rooms == 0 {
 -                            0
@@ -6864,7 +6881,7 @@ index d9c9921..d80a575 100644
 -                            Keys: §c■ §c✖ §8■ §a0x
 +                            Keys: §c■ {blood} §8■ §a{wither}x
                              Time Elapsed: §a{time}
-@@ -1331,5 +1162,3 @@ async fn main() -> Result<()> {
+@@ -1331,5 +1166,3 @@ async fn main() -> Result<()> {
          }
 -        for chunk in &mut server.world.chunk_grid.chunks {
 -            chunk.packet_buffer = PacketBuffer::new();
@@ -9197,3 +9214,31 @@ index 82383fd..a20a382 100644
 +        DVec3::new(start.x as f64 + 0.5, start.y as f64, start.z as f64 + 0.5)
 +    );
 +}
+diff --git a/src/server/entity/dungeon_mobs/spawn_data.rs b/src/server/entity/dungeon_mobs/spawn_data.rs
+index b1ae2e8..ea6ac02 100644
+--- a/src/server/entity/dungeon_mobs/spawn_data.rs
++++ b/src/server/entity/dungeon_mobs/spawn_data.rs
+@@ -101,3 +101,22 @@ static MOB_ROOM_DATA: Lazy<HashMap<String, MobRoomFile>> = Lazy::new(|| {
+ pub fn get_room_mob_spawns(room_name: &str) -> Option<&'static MobRoomFile> {
+-    MOB_ROOM_DATA.get(&normalize_room_name(room_name))
++    // Room 106 is named "Silvers Sword" in the room list and "Silver Sword" in the captures.
++    let key = normalize_room_name(room_name);
++    MOB_ROOM_DATA.get(&key).or_else(|| match key.as_str() {
++        "silverssword" => MOB_ROOM_DATA.get("silversword"),
++        _ => None,
++    })
++}
++
++#[test]
++fn silvers_sword_uses_the_recorded_mobs() {
++    let room = get_room_mob_spawns("Silvers Sword").unwrap();
++    assert!(std::ptr::eq(room, get_room_mob_spawns("Silver Sword").unwrap()));
++    assert!(room.spawns.iter().any(|mob| mob.is_starred));
++}
++
++#[test]
++fn gravel_keeps_its_recorded_spawns() {
++    let gravel = get_room_mob_spawns("Gravel").unwrap();
++    assert!(!gravel.spawns.is_empty());
++    assert!(gravel.spawns.iter().all(|mob| !mob.is_starred));
+ }
