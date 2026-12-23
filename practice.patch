@@ -177,7 +177,7 @@ index b8f7321..1df6c2b 100644
 +    assert!(!world.interactable_blocks.contains_key(&extra));
 +}
 diff --git a/src/dungeon/room/secrets.rs b/src/dungeon/room/secrets.rs
-index cde419c..eeff689 100644
+index cde419c..235eaf5 100644
 --- a/src/dungeon/room/secrets.rs
 +++ b/src/dungeon/room/secrets.rs
 @@ -3,3 +3,3 @@ use crate::server::block::block_position::BlockPos;
@@ -185,7 +185,46 @@ index cde419c..eeff689 100644
 -use crate::server::entity::entity::{Entity, EntityImpl, EntityId, NoEntityImpl};
 +use crate::server::entity::entity::{Entity, EntityImpl, NoEntityImpl};
  use crate::server::entity::entity_metadata::{EntityMetadata, EntityVariant};
-@@ -714,15 +714,5 @@ impl EntityImpl for EssenceEntityImpl {
+@@ -190,6 +190,24 @@ impl DungeonSecret {
+ 
++    pub(crate) fn preload(rc: &Rc<RefCell<Self>>, world: &mut World) {
++        let mut secret = rc.borrow_mut();
++        if secret.obtained || secret.has_spawned || secret.puzzle_room_index.is_some() {
++            return;
++        }
++        secret.has_spawned = true;
++        Self::spawn_inner(rc, secret, world, true);
++    }
++
+     pub fn spawn_into_world(
+         secret_rc: &Rc<RefCell<DungeonSecret>>,
+-        mut secret: RefMut<DungeonSecret>,
++        secret: RefMut<DungeonSecret>,
+         world: &mut World
++    ) {
++        Self::spawn_inner(secret_rc, secret, world, false);
++    }
++
++    fn spawn_inner(
++        secret_rc: &Rc<RefCell<Self>>,
++        mut secret: std::cell::RefMut<'_, Self>,
++        world: &mut World,
++        preloaded: bool,
+     ) {
+@@ -348,2 +366,3 @@ impl DungeonSecret {
+                     SecretItemEntityImpl {
++                        preloaded,
+                         secret: secret_rc.clone(),
+@@ -413,2 +432,3 @@ impl DungeonSecret {
+ pub struct SecretItemEntityImpl {
++    preloaded: bool,
+     secret: Rc<RefCell<DungeonSecret>>,
+@@ -447,3 +467,3 @@ impl EntityImpl for SecretItemEntityImpl {
+         const PICKUP_COOLDOWN_TICKS: u32 = 10;
+-        if entity.ticks_existed < PICKUP_COOLDOWN_TICKS {
++        if !self.preloaded && entity.ticks_existed < PICKUP_COOLDOWN_TICKS {
+             return; // Item is still on cooldown, can't be picked up yet
+@@ -714,15 +734,5 @@ impl EntityImpl for EssenceEntityImpl {
  
 -/// What a `PickupEntityImpl` gives the player: a Wither/Blood Door key (a boolean flag, not a
 -/// real inventory item), Superboom TNT (a real stackable inventory item), or a random Dungeon
@@ -202,7 +241,7 @@ index cde419c..eeff689 100644
 -    Wither,
 -    Blood,
      Tnt,
-@@ -732,11 +722,2 @@ pub enum PickupKind {
+@@ -732,11 +742,2 @@ pub enum PickupKind {
  impl PickupKind {
 -    /// `None` for everything except the two real door keys - see the type-level doc comment.
 -    pub fn door_type(self) -> Option<crate::dungeon::door::DoorType> {
@@ -214,12 +253,12 @@ index cde419c..eeff689 100644
 -    }
 -
      /// Floating nametag text, and also what's used mid-sentence in the "has obtained" message
-@@ -746,4 +727,2 @@ impl PickupKind {
+@@ -746,4 +747,2 @@ impl PickupKind {
          match self {
 -            PickupKind::Wither => "\u{a7}8Wither Key".to_string(),
 -            PickupKind::Blood => "\u{a7}cBlood Key".to_string(),
              PickupKind::Tnt => "\u{a7}9Superboom TNT".to_string(),
-@@ -753,28 +732,2 @@ impl PickupKind {
+@@ -753,28 +752,2 @@ impl PickupKind {
  
 -    /// Personal follow-up lines sent only to the picker, not broadcast - empty for anything that
 -    /// doesn't need "how to use this" instructions (only the two real keys do).
@@ -248,17 +287,17 @@ index cde419c..eeff689 100644
 -    }
 -
      /// Bare base64 `Value` (no `Signature`) for `ItemStack::set_skull_owner` - same unsigned-skull
-@@ -784,4 +737,2 @@ impl PickupKind {
+@@ -784,4 +757,2 @@ impl PickupKind {
          match self {
 -            PickupKind::Wither => "ewogICJ0aW1lc3RhbXAiIDogMTYwMzYxMDQ0MzU4MywKICAicHJvZmlsZUlkIiA6ICIzM2ViZDMyYmIzMzk0YWQ5YWM2NzBjOTZjNTQ5YmE3ZSIsCiAgInByb2ZpbGVOYW1lIiA6ICJEYW5ub0JhbmFubm9YRCIsCiAgInNpZ25hdHVyZVJlcXVpcmVkIiA6IHRydWUsCiAgInRleHR1cmVzIiA6IHsKICAgICJTS0lOIiA6IHsKICAgICAgInVybCIgOiAiaHR0cDovL3RleHR1cmVzLm1pbmVjcmFmdC5uZXQvdGV4dHVyZS9lNDllYzdkODJiMTQxNWFjYWUyMDU5Zjc4Y2QxZDE3NTRiOWRlOWIxOGNhNTlmNjA5MDI0YzRhZjg0M2Q0ZDI0IgogICAgfQogIH0KfQ==",
 -            PickupKind::Blood => "eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvNmU1Y2Y3ZjJlMGY2YjE2N2IwYjZmZDBjNGFjMTZjYTcwZTRjNWM4MTFiOGQ1YWQwZWVkMmUzYWE2ZGQyYjcifX19",
              // Same shared texture the blessing-chest reveal itself uses for all 4 types
-@@ -799,3 +750,3 @@ impl PickupKind {
+@@ -799,3 +770,3 @@ impl PickupKind {
          match self {
 -            PickupKind::Wither | PickupKind::Blood | PickupKind::Blessing(_) => {
 +            PickupKind::Blessing(_) => {
                  let mut skull = ItemStack {
-@@ -818,22 +769,4 @@ impl PickupKind {
+@@ -818,22 +789,4 @@ impl PickupKind {
  
 -    /// Applies the actual effect to `player` - a boolean flag for either key. TNT and Blessing
 -    /// are both purely cosmetic props with no direct player-state effect: TNT has nothing to
@@ -281,17 +320,17 @@ index cde419c..eeff689 100644
 -/// here anyway since it reuses `EssenceEntityImpl`'s equipment approach (an item worn by an
 -/// invisible armor stand) and this file already has all the NBT/AABB imports.
  pub struct PickupEntityImpl {
-@@ -903,3 +836,3 @@ impl EntityImpl for PickupEntityImpl {
+@@ -903,3 +856,3 @@ impl EntityImpl for PickupEntityImpl {
          } else {
 -            let key_aabb = AABB::new(
 +            let pickup_aabb = AABB::new(
                  DVec3::new(
-@@ -916,3 +849,3 @@ impl EntityImpl for PickupEntityImpl {
+@@ -916,3 +869,3 @@ impl EntityImpl for PickupEntityImpl {
              world.players.iter()
 -                .find(|(_, player)| player.collision_aabb().intersects(&key_aabb))
 +                .find(|(_, player)| player.collision_aabb().intersects(&pickup_aabb))
                  .map(|(id, _)| *id)
-@@ -923,10 +856,2 @@ impl EntityImpl for PickupEntityImpl {
+@@ -923,10 +876,2 @@ impl EntityImpl for PickupEntityImpl {
  
 -        self.kind.apply(player);
 -
@@ -302,7 +341,7 @@ index cde419c..eeff689 100644
 -        // volume/pitch (not `SecretItemEntityImpl`'s quieter/higher-pitched "plop" - that one's
 -        // unrelated and untouched).
          player.write_packet(&SoundEffect {
-@@ -957,7 +882,2 @@ impl EntityImpl for PickupEntityImpl {
+@@ -957,7 +902,2 @@ impl EntityImpl for PickupEntityImpl {
  
 -            if let Some(player) = world.players.get_mut(&player_id) {
 -                for line in kind.extra_messages() {
@@ -310,6 +349,37 @@ index cde419c..eeff689 100644
 -                }
 -            }
          }
+@@ -1001,2 +941,28 @@ unrelated to secrets, but this is dungeon countdown
+ 
+-*/
+\ No newline at end of file
++*/
++#[test]
++fn preload_is_idempotent_and_does_not_collect_secrets() {
++    let mut world = World::new();
++    let types = [
++        SecretType::RegularChest { direction: Direction::North },
++        SecretType::SecretChest { direction: Direction::North },
++        SecretType::RegularEssence,
++        SecretType::SecretEssence,
++        SecretType::BatSpawn { entity_id: None },
++        SecretType::BatDie,
++        SecretType::ItemSpawn,
++    ];
++    for (i, kind) in types.into_iter().enumerate() {
++        let pos = BlockPos::new(-180 + i as i32, 70, -180);
++        let rc = Rc::new(RefCell::new(DungeonSecret::new(kind, pos, 8.)));
++        DungeonSecret::preload(&rc, &mut world);
++        DungeonSecret::preload(&rc, &mut world);
++        let secret = rc.borrow();
++        assert!(secret.has_spawned && !secret.obtained && !secret.counted);
++        assert!(secret.bat_spawn_tick.is_none());
++        if i < 4 {
++            assert!(world.interactable_blocks.contains_key(&pos));
++        }
++    }
++    assert_eq!(world.entities.len(), 3);
++}
 diff --git a/src/dungeon/room/secrets_loader.rs b/src/dungeon/room/secrets_loader.rs
 index b0a8c2a..83ed61a 100644
 --- a/src/dungeon/room/secrets_loader.rs
@@ -1444,10 +1514,10 @@ index 8ff3532..1dc1944 100644
  pub mod packet_handling;
 diff --git a/src/server/player/practice_tests.rs b/src/server/player/practice_tests.rs
 new file mode 100644
-index 0000000..bb72e40
+index 0000000..475107c
 --- /dev/null
 +++ b/src/server/player/practice_tests.rs
-@@ -0,0 +1,347 @@
+@@ -0,0 +1,392 @@
 +mod practice_rules_tests {
 +    use super::super::*;
 +    use crate::dungeon::{
@@ -1793,6 +1863,51 @@ index 0000000..bb72e40
 +            assert_eq!(s.world.entities.len(), count);
 +            assert!(s.world.tactical_insertions.is_empty());
 +        }
++    }
++}
++
++#[test]
++fn number_keys_echo_only_the_selected_slot_and_save_the_real_swap() {
++    use super::*;
++    use crate::dungeon::dungeon::Dungeon;
++    use crate::net::{packets::packet_buffer::PacketBuffer, protocol::play::clientbound::SetSlot};
++    use crate::server::{
++        commands::PickaxeMode,
++        player::{inventory::Inventory, player::GameProfile},
++        server::Server,
++        utils::dvec3::DVec3,
++    };
++    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
++    let mut server = Server::initialize_with_dungeon(
++        tx, Dungeon::from_layout(vec![], vec![]).unwrap(), Default::default(), Default::default(),
++    );
++    server.world.server = &mut server;
++    let profile = GameProfile {
++        uuid: uuid::Uuid::nil(), username: "HotkeyTest".into(), properties: Default::default(),
++    };
++    let mut player = Player::new(&mut server, 1, profile, DVec3::ZERO, 0., 0.);
++    for mode in [PickaxeMode::Classic, PickaxeMode::Temporary] {
++        player.pickaxe_mode = mode;
++        player.inventory = Inventory::default_kit();
++        player.packet_buffer.buffer.clear();
++        ClientStatus::OpenInventory.process_with_player(&mut player);
++        let key = |used_button| ClickWindow {
++            window_id: 0, slot_id: 38, used_button, action_number: 1,
++            mode: ClickMode::NumberKey, clicked_item: None,
++        };
++        let mut expected = PacketBuffer::new();
++        expected.write_packet(&SetSlot {
++            window_id: 0, slot: 38, item_stack: player.inventory.items[38].get_item_stack(),
++        });
++        key(2).process_with_player(&mut player);
++        key(7).process_with_player(&mut player);
++        CloseWindow { window_id: 0 }.process_with_player(&mut player);
++        // NBT compound order can vary. Check frame size, packet ID, slot and item ID.
++        assert_eq!(player.packet_buffer.buffer.len(), expected.buffer.len());
++        assert_eq!(&player.packet_buffer.buffer[..8], &expected.buffer[..8]);
++        assert_eq!(player.inventory.items[38], ItemSlot::Filled(Item::EnderPearl, 16));
++        assert_eq!(player.inventory.items[43], ItemSlot::Filled(Item::DiamondPickaxe, 1));
++        assert_eq!(Inventory::load("HotkeyTest").items, player.inventory.items);
 +    }
 +}
 diff --git a/src/server/player/terminal.rs b/src/server/player/terminal.rs
@@ -3104,7 +3219,7 @@ index 362986e..7cccae6 100644
 \ No newline at end of file
 +}
 diff --git a/src/dungeon/dungeon.rs b/src/dungeon/dungeon.rs
-index 90572af..e13810f 100644
+index 90572af..98ad3c6 100644
 --- a/src/dungeon/dungeon.rs
 +++ b/src/dungeon/dungeon.rs
 @@ -24,6 +24,2 @@ use std::collections::HashMap;
@@ -3118,26 +3233,34 @@ index 90572af..e13810f 100644
      pub doors: Vec<Door>,
 +    pub keys: crate::dungeon::keys::DoorKeys,
      pub rooms: Vec<Room>,
-@@ -222,2 +219,3 @@ impl Dungeon {
+@@ -120,2 +117,3 @@ pub struct Dungeon {
+     pub score: DungeonScoreState,
++    pub(crate) secrets_preloaded: bool,
+ 
+@@ -222,2 +220,3 @@ impl Dungeon {
              doors,
 +            keys: Default::default(),
              rooms,
-@@ -581,2 +579,3 @@ impl Dungeon {
+@@ -236,2 +235,3 @@ impl Dungeon {
+             score: DungeonScoreState::default(),
++            secrets_preloaded: false,
+             locked_chests: HashMap::new(),
+@@ -581,2 +581,3 @@ impl Dungeon {
  
 +        if grid_x >= 6 || grid_z >= 6 { return None; }
          let entry = self.room_grid.get(grid_x + (grid_z * 6));
-@@ -587,4 +586,4 @@ impl Dungeon {
+@@ -587,4 +588,4 @@ impl Dungeon {
          self.get_room_at(
 -            player.position.x as i32,
 -            player.position.z as i32
 +            player.position.x.floor() as i32,
 +            player.position.z.floor() as i32
          )
-@@ -596,2 +595,3 @@ impl Dungeon {
+@@ -596,2 +597,3 @@ impl Dungeon {
          
 +        self.keys.grant(&self.rooms[room_index], &mut self.doors, &mut server.world);
          // Redraw the room on the map
-@@ -619,88 +619,10 @@ impl Dungeon {
+@@ -619,88 +621,10 @@ impl Dungeon {
  
 -    /// Checks whether `room_index`'s starred mobs are all dead and, if the room leads to a
 -    /// not-yet-granted door of `kind`'s type (Wither or Blood - never call this with `Tnt`, it
@@ -3230,19 +3353,31 @@ index 90572af..e13810f 100644
 -        }
 +        spawn_pickup(&mut server.world, spawn_pos, PickupKind::Tnt);
  
-@@ -1089,4 +1011,4 @@ impl Dungeon {
+@@ -916,2 +840,11 @@ impl Dungeon {
+ 
++                if !self.secrets_preloaded && server.world.players.values().any(|p| p.preload_secrets) {
++                    for room in &self.rooms {
++                        for secret in &room.json_secrets {
++                            crate::dungeon::room::secrets::DungeonSecret::preload(secret, &mut server.world);
++                        }
++                    }
++                    self.secrets_preloaded = true;
++                }
++
+                 // Every player's own position/facing arrow on the magical map - unlike the room
+@@ -1089,4 +1022,4 @@ impl Dungeon {
                      // Calculate room index manually to avoid borrowing self
 -                    let x_i32 = x as i32;
 -                    let z_i32 = z as i32;
 +                    let x_i32 = x.floor() as i32;
 +                    let z_i32 = z.floor() as i32;
                      let room_index = if x_i32 < crate::dungeon::dungeon::DUNGEON_ORIGIN.0 || z_i32 < crate::dungeon::dungeon::DUNGEON_ORIGIN.1 {
-@@ -1096,3 +1018,3 @@ impl Dungeon {
+@@ -1096,3 +1029,3 @@ impl Dungeon {
                          let grid_z = ((z_i32 - crate::dungeon::dungeon::DUNGEON_ORIGIN.1) / 32) as usize;
 -                        room_grid.get(grid_x + (grid_z * 6)).and_then(|e| *e)
 +                        if grid_x < 6 && grid_z < 6 { room_grid[grid_x + grid_z * 6] } else { None }
                      };
-@@ -1488,51 +1410,14 @@ impl Dungeon {
+@@ -1488,51 +1421,14 @@ impl Dungeon {
  
 -                // Rooms with no starred mobs at all (so `spawn_room_mobs` above never gave them
 -                // any to kill) leading to a Wither or Blood Door get their key granted immediately
@@ -3306,17 +3441,17 @@ index 90572af..e13810f 100644
 +                            );
 +                            spawn_pickup(&mut server.world, pos, PickupKind::Tnt);
                          }
-@@ -1558,3 +1443,3 @@ impl Dungeon {
+@@ -1558,3 +1454,3 @@ impl Dungeon {
                              let grid_z = ((pos.z - DUNGEON_ORIGIN.1) / 32) as usize;
 -                            room_grid.get(grid_x + (grid_z * 6)).and_then(|e| *e) == Some(room_index)
 +                            grid_x < 6 && grid_z < 6 && room_grid[grid_x + grid_z * 6] == Some(room_index)
                          })
-@@ -1586,3 +1471,3 @@ impl Dungeon {
+@@ -1586,3 +1482,3 @@ impl Dungeon {
                  
 -                // Collect player data (without ticking crushers)
 +                // Collect player data for room secrets
                  let mut player_room_data: Vec<(u32, usize, crate::server::utils::aabb::AABB)> = Vec::new();
-@@ -1596,14 +1481,2 @@ impl Dungeon {
+@@ -1596,14 +1492,2 @@ impl Dungeon {
                  
 -                // Tick crushers separately (they need mutable server access)
 -                for (player_id, room_index_opt) in &player_room_indices {
@@ -3331,6 +3466,24 @@ index 90572af..e13810f 100644
 -                }
 -                
                  // Now process secrets for each player's room
+@@ -1623,3 +1507,3 @@ impl Dungeon {
+                             // Handle proximity-based secrets (rchest, ress, batsp, batdie, itemsp)
+-                            if is_secret_tick {
++                            if is_secret_tick && !self.secrets_preloaded {
+                                 
+@@ -1650,4 +1534,11 @@ impl Dungeon {
+                             for secret_rc in &room.json_secrets {
+-                                let secret = secret_rc.borrow();
++                                let mut secret = secret_rc.borrow_mut();
+                                 if let Some(bat_id) = secret.bat_entity_id {
++                                    // Preloading must never award a timed bat from across the map.
++                                    if secret.bat_spawn_tick.is_none()
++                                        && matches!(secret.secret_type, crate::dungeon::room::secrets::SecretType::BatDie)
++                                        && player_aabb.intersects(&secret.spawn_aabb)
++                                    {
++                                        secret.bat_spawn_tick = Some(*current_ticks);
++                                    }
+                                     bat_checks.push((secret_rc.clone(), bat_id, secret.bat_spawn_tick));
 diff --git a/src/net/protocol/login/serverbound.rs b/src/net/protocol/login/serverbound.rs
 index dd7a800..3b701a4 100644
 --- a/src/net/protocol/login/serverbound.rs
@@ -3453,10 +3606,10 @@ index 3faaebd..5866205 100644
      pub fn new_packet(&self) -> PlayerListItem {
 diff --git a/src/server/commands/impl/help.rs b/src/server/commands/impl/help.rs
 new file mode 100644
-index 0000000..711c0fd
+index 0000000..1d16c7f
 --- /dev/null
 +++ b/src/server/commands/impl/help.rs
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,63 @@
 +use crate::server::commands::{argument::Argument, command::CommandMetadata, outcome::Outcome};
 +use crate::server::player::player::Player;
 +use crate::server::world::World;
@@ -3510,6 +3663,7 @@ index 0000000..711c0fd
 +        player.send_message("§b/resetinv §7Restore all items and reset the saved layout");
 +        player.send_message("§b/restart §7Fresh session (rejoin)  §b/stop §7Shut down server");
 +        if !boss {
++            player.send_message("§b/preload [on|off] §7Spawn all secrets at the start");
 +            player.send_message("§b/room §7Room name and remaining objectives");
 +        }
 +        Ok(Outcome::Success)
@@ -3520,12 +3674,13 @@ index 0000000..711c0fd
 +    }
 +}
 diff --git a/src/server/commands/impl/mod.rs b/src/server/commands/impl/mod.rs
-index 50d7bdf..928da6b 100644
+index 50d7bdf..ce95c52 100644
 --- a/src/server/commands/impl/mod.rs
 +++ b/src/server/commands/impl/mod.rs
-@@ -1,8 +1,11 @@
+@@ -1,8 +1,12 @@
 +pub mod etherwarp;
 +pub mod ping;
++pub mod preload;
 +pub mod session;
 +pub mod fly;
 +pub mod help;
@@ -3539,7 +3694,7 @@ index 50d7bdf..928da6b 100644
 -pub mod p3s;
 +pub mod pickaxe;
  pub mod practice;
-@@ -10 +13,3 @@ pub mod restart_room;
+@@ -10 +14,3 @@ pub mod restart_room;
  pub(crate) mod term;
 +
 +pub mod resetinv;
@@ -3706,10 +3861,11 @@ index 0000000..2fd6ba9
 +    }
 +}
 diff --git a/src/server/commands/mod.rs b/src/server/commands/mod.rs
-index ce2c472..4137101 100644
+index ce2c472..50a7832 100644
 --- a/src/server/commands/mod.rs
 +++ b/src/server/commands/mod.rs
-@@ -1 +1,7 @@
+@@ -1 +1,8 @@
++pub(crate) use r#impl::preload::Preload;
 +use r#impl::session::{Restart, Stop};
 +use r#impl::fly::Fly;
 +pub(crate) use r#impl::ping::Ping;
@@ -3717,7 +3873,7 @@ index ce2c472..4137101 100644
 +use r#impl::help::Help;
 +use r#impl::resetinv::ResetInv;
  use crate::server::commands::argument::Argument;
-@@ -4,8 +10,7 @@ use crate::server::commands::outcome::Outcome;
+@@ -4,8 +11,7 @@ use crate::server::commands::outcome::Outcome;
  use crate::server::commands::r#impl::cnc::Cnc;
 -use crate::server::commands::r#impl::depth_strider::DepthStrider;
  use crate::server::commands::r#impl::dscore::DScore;
@@ -3729,11 +3885,12 @@ index ce2c472..4137101 100644
 +use r#impl::pickaxe::Pickaxe;
 +pub use r#impl::pickaxe::PickaxeMode;
  use crate::server::commands::r#impl::practice::Practice;
-@@ -25,6 +30,13 @@ mod outcome;
+@@ -25,6 +31,14 @@ mod outcome;
  crate::command_registry! {
 +    Help,
 +    Etherwarp,
 +    Ping,
++    Preload,
 +    Restart,
 +    Stop,
 +    Fly,
@@ -3745,7 +3902,7 @@ index ce2c472..4137101 100644
      Term,
 -    DepthStrider,
      DScore,
-@@ -43,2 +55,10 @@ impl Command {
+@@ -43,2 +57,10 @@ impl Command {
  
 +        if matches!(parts[0], "p3" | "boss") {
 +            crate::dungeon::p3::drill::command(player,parts[0],parts.get(1).copied().unwrap_or(""));
@@ -3757,7 +3914,7 @@ index ce2c472..4137101 100644
 +        }
          if let Some(command) = Self::find(parts[0]) {
 diff --git a/src/server/player/container_ui.rs b/src/server/player/container_ui.rs
-index 84562e4..cc1d123 100644
+index 84562e4..5af7585 100644
 --- a/src/server/player/container_ui.rs
 +++ b/src/server/player/container_ui.rs
 @@ -47,2 +47,6 @@ impl UI {
@@ -3767,32 +3924,45 @@ index 84562e4..cc1d123 100644
 +                slot_amount: 54,
 +            }),
              UI::TerminalUI { typ: TerminalType::Panes, rand } => Some(ContainerData {
-@@ -149,9 +153,6 @@ impl UI {
+@@ -149,9 +153,20 @@ impl UI {
              UI::Inventory => {
 -                if packet.slot_id == 44 {
 -                    player.sync_inventory();
--                    return;
--                }
--                if player.inventory.click_slot(packet, &mut player.packet_buffer) {
--                    player.sync_inventory();
++                use crate::net::protocol::play::{clientbound::SetSlot, serverbound::ClickMode};
++                let hotkey = matches!(packet.mode, ClickMode::NumberKey);
 +                if packet.window_id == 0 && player.inventory.click_slot(packet) {
 +                    player.save_layout();
++                    // The client has already applied a valid number-key swap.
++                    if hotkey { return; }
++                } else if packet.window_id == 0 && hotkey
++                    && (0..8).contains(&packet.used_button)
++                    && packet.slot_id == 36 + i16::from(packet.used_button)
++                    && player.inventory.dragged_item == super::inventory::ItemSlot::Empty
++                {
++                    // Original 1.8 behavior: pressing a slot's own key echoes only that slot.
++                    let item_stack = player.inventory.items[packet.slot_id as usize]
++                        .client_stack(player.left_etherwarp);
++                    player.write_packet(&SetSlot { window_id: 0, slot: packet.slot_id, item_stack });
+                     return;
                  }
+-                if player.inventory.click_slot(packet, &mut player.packet_buffer) {
+-                    player.sync_inventory();
+-                }
 +                player.sync_inventory();
              },
-@@ -240,4 +241,4 @@ impl UI {
+@@ -240,4 +255,4 @@ impl UI {
              }
 -            UI::TerminalUI { typ, rand } => {
 -                if let Some(mut terminal) = player.current_terminal.take() { // this take thing is kinda weird, but it works ig
 +            UI::TerminalUI { .. } => {
 +                if let Some(mut terminal) = player.current_terminal.take() {
                      if terminal.click_slot(packet, player) {
-@@ -249,3 +250,3 @@ impl UI {
+@@ -249,3 +264,3 @@ impl UI {
  
 -                        // TERMINAL COMPLETED
 +                        crate::dungeon::p3::drill::complete(player);
                          return;
-@@ -253,3 +254,3 @@ impl UI {
+@@ -253,3 +268,3 @@ impl UI {
                      player.current_terminal = Some(terminal);
 -                    player.open_ui(UI::TerminalUI { typ: typ.clone(), rand: *rand });
 +                    player.sync_inventory();
@@ -7186,7 +7356,7 @@ index d5a57b1..6fe9d16 100644
 +    assert!(old_room_blocks(&Chunk::new(), -4, -7).is_empty());
 +}
 diff --git a/src/server/player/player.rs b/src/server/player/player.rs
-index 8eec5e5..07d0ca4 100644
+index 8eec5e5..f1c80e6 100644
 --- a/src/server/player/player.rs
 +++ b/src/server/player/player.rs
 @@ -17,13 +17,8 @@ use crate::server::world::World;
@@ -7204,11 +7374,12 @@ index 8eec5e5..07d0ca4 100644
  
 -// add uuid
  #[derive(Debug, Clone)]
-@@ -64,2 +59,3 @@ pub struct Player {
+@@ -64,2 +59,4 @@ pub struct Player {
  
++    pub preload_secrets: bool,
 +    pub left_etherwarp: bool,
      pub is_sneaking: bool,
-@@ -71,3 +67,6 @@ pub struct Player {
+@@ -71,3 +68,6 @@ pub struct Player {
      pub current_ui: UI,
 -    // pub current_ui: UI,
 +    pub ping_ms: u16,
@@ -7216,7 +7387,7 @@ index 8eec5e5..07d0ca4 100644
 +    pub(crate) boss_flight: bool,
 +    pub p3: Option<crate::dungeon::p3::drill::Run>,
      pub current_terminal: Option<Terminal>,
-@@ -97,13 +96,3 @@ pub struct Player {
+@@ -97,13 +97,3 @@ pub struct Player {
  
 -    /// World tick of the last `PlayerBlockPlacement` packet that fired a right-click ability
 -    /// (Etherwarp/Instant Transmission, Ender Pearl, Wither Impact, ...) while a block was within
@@ -7231,12 +7402,12 @@ index 8eec5e5..07d0ca4 100644
 -    /// two-packets-per-click quirk for `UseEntity`), just for this different packet type.
 +    /// Deduplicate the targeted placement and air-use packets sent by one click.
      pub last_block_ability_tick: u64,
-@@ -111,3 +100,3 @@ pub struct Player {
+@@ -111,3 +101,3 @@ pub struct Player {
      // Lava bounce tracking
 -    pub in_lava: bool,
 +    pub chest_boost_tick: u64,
      pub lava_bounce_last_tick: u64,
-@@ -124,8 +113,2 @@ pub struct Player {
+@@ -124,8 +114,2 @@ pub struct Player {
  
 -    // Wither key tracking (stored on player but not in inventory) - consumed on opening a Wither Door
 -    pub has_wither_key: bool,
@@ -7245,12 +7416,12 @@ index 8eec5e5..07d0ca4 100644
 -    pub has_blood_key: bool,
 -
      // Track when player first entered the dungeon (for simplified scoreboard)
-@@ -134,3 +117,3 @@ pub struct Player {
+@@ -134,3 +118,3 @@ pub struct Player {
      /// Whether the "Undersized party!" head in the CNC menu has already been clicked this menu
 -    /// session - it's single-use per opening, reset to `false` each time `/cnc` (re)opens the
 +    /// session - it's single-use per opening, reset to `false` each time `/newrun` (re)opens the
      /// menu (see `Cnc::run`), not per-player-lifetime.
-@@ -143,12 +126,5 @@ pub struct Player {
+@@ -143,12 +127,5 @@ pub struct Player {
  
 -    /// Chunk coordinates still owed to this player from their last `sync_player_view` call
 -    /// (initial join, or a full dungeon resync), nearest-first, drained a handful per tick by
@@ -7266,13 +7437,14 @@ index 8eec5e5..07d0ca4 100644
 +    pub(crate) p3_preview: std::collections::HashSet<(i32, i32, i32)>,
 +    /// Remaining nonempty terrain from the initial join, nearest first.
      pub pending_chunk_sync: Vec<(i32, i32)>,
-@@ -274,2 +250,5 @@ impl Player {
+@@ -274,2 +251,6 @@ impl Player {
              network_tx: server.network_tx.clone(),
 +            ping_ms: crate::server::commands::Ping::load(&profile.username),
++            preload_secrets: crate::server::commands::Preload::load(&profile.username),
 +            left_etherwarp: crate::server::commands::Etherwarp::load(&profile.username),
 +            pickaxe_mode: crate::server::commands::PickaxeMode::load(&profile.username),
              profile,
-@@ -282,11 +261,2 @@ impl Player {
+@@ -282,11 +263,2 @@ impl Player {
              pitch,
 -            // Must match `position`/`yaw`/`pitch` above, not a hardcoded zero: main.rs's
 -            // per-tick view-diff compares `position` against `last_position` to compute which
@@ -7284,36 +7456,36 @@ index 8eec5e5..07d0ca4 100644
 -            // CREATE_TEAM + SpawnPlayer sequence to the same client, which is what was causing
 -            // broken rendering/interaction (not just occasional invisibility).
              last_position: position,
-@@ -305,2 +275,4 @@ impl Player {
+@@ -305,2 +277,4 @@ impl Player {
              current_ui: UI::None,
 +            boss_flight: false,
 +            p3: None,
              current_terminal: None,
-@@ -320,3 +292,3 @@ impl Player {
+@@ -320,3 +294,3 @@ impl Player {
              // Lava bounce tracking
 -            in_lava: false,
 +            chest_boost_tick: 0,
              lava_bounce_last_tick: 0,
-@@ -330,4 +302,2 @@ impl Player {
+@@ -330,4 +304,2 @@ impl Player {
              has_redstone_key: false,
 -            has_wither_key: false,
 -            has_blood_key: false,
              
-@@ -339,2 +309,4 @@ impl Player {
+@@ -339,2 +311,4 @@ impl Player {
  
 +            last_mort_tick: None,
 +            p3_preview: Default::default(),
              pending_chunk_sync: Vec::new(),
-@@ -384,3 +356,2 @@ impl Player {
+@@ -384,3 +358,2 @@ impl Player {
  
 -        // self.last_position = self.position;
          self.position = DVec3::new(x, y, z);
-@@ -390,4 +361,2 @@ impl Player {
+@@ -390,4 +363,2 @@ impl Player {
  
 -        // Check for lava bounce
 -        // self.check_lava_bounce();
      }
-@@ -402,26 +371,3 @@ impl Player {
+@@ -402,26 +373,3 @@ impl Player {
      ///
 -    /// Deliberately does *not* touch `last_position` here. `main.rs`'s per-tick loop computes
 -    /// which chunks are newly in view by diffing `position` against `last_position` (see
@@ -7341,7 +7513,7 @@ index 8eec5e5..07d0ca4 100644
 -    /// packed into one tick.
 +    /// Keep last_position until tick end to prioritize queued terrain after a warp.
      pub fn server_teleport(&mut self, pos: DVec3, yaw: f32, pitch: f32, flags: u8) {
-@@ -511,51 +457,2 @@ impl Player {
+@@ -511,51 +459,2 @@ impl Player {
  
 -    // /// Check for lava bounce when player enters lava
 -    // fn check_lava_bounce(&mut self) {
@@ -7393,7 +7565,7 @@ index 8eec5e5..07d0ca4 100644
 -    // }
 -    
      pub fn collision_aabb(&self) -> AABB {
-@@ -747,13 +644,8 @@ impl Player {
+@@ -747,13 +646,8 @@ impl Player {
      pub fn open_ui(&mut self, ui: UI) {
 +        let returned = self.current_ui == UI::Inventory && ui != UI::Inventory
 +            && self.inventory.return_cursor();
@@ -7412,12 +7584,12 @@ index 8eec5e5..07d0ca4 100644
 +            self.save_layout();
 +            self.sync_inventory();
          }
-@@ -780,3 +672,3 @@ impl Player {
+@@ -780,3 +674,3 @@ impl Player {
          for item in &self.inventory.items {
 -            inv_items.push(item.get_item_stack())
 +            inv_items.push(item.client_stack(self.left_etherwarp))
          }
-@@ -801,3 +693,3 @@ impl Player {
+@@ -801,3 +695,3 @@ impl Player {
                  slot: 0,
 -                item_stack: self.inventory.dragged_item.get_item_stack(),
 +                item_stack: self.inventory.dragged_item.client_stack(self.left_etherwarp),
@@ -9347,4 +9519,101 @@ index 3cd92c1..542af8b 100644
 +            assert_eq!(counts[0], counts[1], "floor {} pattern {}", floor + 1, index + 1);
 +        }
 +    }
++}
+diff --git a/src/server/commands/impl/preload.rs b/src/server/commands/impl/preload.rs
+new file mode 100644
+index 0000000..fb5f259
+--- /dev/null
++++ b/src/server/commands/impl/preload.rs
+@@ -0,0 +1,91 @@
++use crate::server::commands::{
++    argument::Argument, command::CommandMetadata, outcome::Outcome, PickaxeMode,
++};
++use crate::server::player::player::Player;
++use crate::server::world::World;
++use std::{fs, path::PathBuf};
++
++pub struct Preload;
++
++impl Preload {
++    fn path(username: &str) -> PathBuf {
++        PickaxeMode::preference_path(username, "preload", "txt")
++    }
++
++    pub(crate) fn load(username: &str) -> bool {
++        fs::read_to_string(Self::path(username)).is_ok_and(|s| s.trim() == "on")
++    }
++}
++
++impl CommandMetadata for Preload {
++    const NAME: &'static str = "preload";
++
++    fn run(_: &mut World, player: &mut Player, args: &[&str]) -> anyhow::Result<Outcome> {
++        match args {
++            [] => {}
++            [value @ ("on" | "off")] => {
++                player.preload_secrets = *value == "on";
++                if !player.preload_secrets && player.server_mut().dungeon.secrets_preloaded {
++                    player.send_message("§7Already spawned secrets stay until the next run.");
++                }
++
++                let path = Self::path(&player.profile.username);
++                if let Err(err) =
++                    fs::create_dir_all(path.parent().unwrap()).and_then(|_| fs::write(&path, value))
++                {
++                    eprintln!("Could not save Preload preference: {err}");
++                    player.send_message("§eSetting changed for this session only.");
++                }
++            }
++            _ => {
++                player.send_message("§eUse /preload on or /preload off.");
++                return Ok(Outcome::Success);
++            }
++        }
++        let state = if player.preload_secrets {
++            "§aON"
++        } else {
++            "§cOFF"
++        };
++        player.send_message(&format!("§bSecret preload §7• {state}"));
++        Ok(Outcome::Success)
++    }
++
++    fn arguments(_: &mut World, _: &mut Player) -> Vec<Argument> {
++        vec![Argument::new(
++            "mode",
++            false,
++            vec!["on".into(), "off".into()],
++        )]
++    }
++}
++
++#[test]
++fn preference_survives_rejoin_and_respects_off() {
++    use crate::dungeon::dungeon::Dungeon;
++    use crate::server::{
++        commands::Command, player::player::GameProfile, server::Server, utils::dvec3::DVec3,
++    };
++    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
++    let mut server = Server::initialize_with_dungeon(
++        tx,
++        Dungeon::from_layout(vec![], vec![]).unwrap(),
++        Default::default(),
++        Default::default(),
++    );
++    server.world.server = &mut server;
++    let name = "PreloadTest";
++    let _ = fs::remove_file(Preload::path(name));
++    let profile = GameProfile {
++        uuid: uuid::Uuid::nil(),
++        username: name.into(),
++        properties: Default::default(),
++    };
++    let mut p = Player::new(&mut server, 1, profile.clone(), DVec3::ZERO, 0., 0.);
++    assert!(!p.preload_secrets);
++    Command::handle("preload on", &mut server.world, &mut p).unwrap();
++    let mut p = Player::new(&mut server, 1, profile, DVec3::ZERO, 0., 0.);
++    assert!(p.preload_secrets);
++    Command::handle("preload off", &mut server.world, &mut p).unwrap();
++    assert!(!p.preload_secrets && !Preload::load(name));
 +}
